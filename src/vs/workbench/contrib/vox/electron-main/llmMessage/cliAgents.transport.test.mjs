@@ -135,9 +135,21 @@ test('Codex esclude banner, log, tool e ragionamento anche durante lo streaming'
 	assert.equal(h.CLI_AGENTS.codex.parseOutput('solo banner e log'), '');
 });
 
+test('il testo estratto dagli eventi JSON arriva in chat senza sequenze ANSI', async () => {
+	const chunks = [JSON.stringify({ type: 'item.completed', item: { type: 'agent_message', text: '\u001b[31mrisposta\u001b[0m \u001b(Bfinale\u009b1m' } }) + '\n'];
+	const h = harness({ chunks });
+	const updates = [];
+	assert.equal(await run(h, 'codex', { prompt: 'breve', onText: text => updates.push(text) }), 'risposta finale');
+	assert.deepEqual(updates, ['risposta finale']);
+	// Solo colori: nessuna risposta, non una risposta vuota.
+	await assert.rejects(run(harness({ chunks: [JSON.stringify({ type: 'item.completed', item: { type: 'agent_message', text: '\u001b[31m\u001b[0m' } }) + '\n'] }), 'codex', { prompt: 'breve' }));
+});
+
 test('ANSI spezzate: ogni confine conserva il risultato della pulizia completa', async () => {
 	const raw = '  \x1b[31mciao\x1b[0m ?\n\x1b[2;1Hfine \x1b[ incompleta\x1b[';
-	const expected = raw.replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, '').trim();
+	// Una CSI rimasta a metà in fondo non è testo: non resta nella risposta.
+	const expected = raw.replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, '').replace(/\x1b\[$/, '').trim();
+	assert.equal(expected, 'ciao ?\nfine ncompleta');
 	for (let i = 1; i < raw.length; i++) {
 		const h = harness({ chunks: [raw.slice(0, i), raw.slice(i)] });
 		assert.equal(await run(h, 'copilot', { prompt: 'breve' }), expected, 'confine ' + i);

@@ -175,8 +175,11 @@ test('il sottomenu rilegge i modelli di codex a ogni apertura e tiene solo l\'ul
 	// La rilettura parte da onOpen del menu, chiamato a ogni passaggio ad aperto (clic o tastiera).
 	assert.match(dropdown, /\n\t\t\t\tonOpen=\{reloadAccountModels\}\n/);
 	assert.match(inputs, /useEffect\(\(\) => \{\r?\n\t\tif \(isOpen\) onOpenRef\.current\?\.\(\);\r?\n\t\}, \[isOpen\]\);/);
-	// Con le opzioni nuove a menu aperto si ricalcolano posizione e larghezza (measureRef ha già l'elenco nuovo).
-	assert.match(inputs, /\t\tif \(previous !== options\) update\(\);\r?\n\t\}, \[isOpen, options, selectedIndex, getOptionsEqual, update\]\);/);
+	// Con i testi nuovi a menu aperto si ricalcolano posizione e larghezza (measureRef ha già l'elenco nuovo), prima
+	// del disegno (effetto di layout) e solo se cambia ciò che il menu mostra (la chiave dei testi).
+	const optionsEffect = between(inputs.replaceAll('\r\n', '\n'), '\tconst shownOptions = useRef(options);', '\n\n');
+	assert.match(optionsEffect, /\n\tconst contentKey = dropdownContentKey\(options, getOptionDropdownName, getOptionDropdownDetail\);\n\tuseLayoutEffect\(\(\) => \{\n\t\tif \(isOpen\) update\(\);\n\t\}, \[isOpen, contentKey, update\]\);$/);
+	assert.doesNotMatch(optionsEffect.slice(0, optionsEffect.indexOf('const contentKey')), /update\(\)/);
 	const source = between(dropdown, '\tconst lastRequest = useRef(0)', '\n\n\t// Costruisci le opzioni');
 	const pending = [];
 	let state = [];
@@ -206,7 +209,6 @@ test('il sottomenu rilegge i modelli di codex a ogni apertura e tiene solo l\'ul
 	pending[4].reject(new Error('canale'));
 	await new Promise(resolve => setImmediate(resolve));
 	assert.deepEqual(state, ['nuovo']);
-	assert.match(service, /this\.channel\.call<string\[\]>\('cliAgentModels', \{ agent \}\)\r?\n\t\t\.then\(models => Array\.isArray\(models\) \? models\.filter\(model => typeof model === 'string'\) : \[\]\);/);
 	// Dopo lo smontaggio (la pulizia vera dello useEffect) una risposta in ritardo non cambia lo stato.
 	reloadAccountModels();
 	cleanups[0]();
@@ -215,6 +217,54 @@ test('il sottomenu rilegge i modelli di codex a ogni apertura e tiene solo l\'ul
 	// Le altre IA non chiedono niente al processo principale, nemmeno al montaggio.
 	mount('altra').reloadAccountModels();
 	assert.equal(pending.length, 6);
+});
+
+test('servizio: cliAgentModels passa gli errori del canale e filtra la risposta', async () => {
+	// Il metodo vero del servizio, con un canale finto al posto di quello verso il processo principale.
+	const method = between(service.replaceAll('\r\n', '\n'), '\tcliAgentModels = ', '\n\n').replace('\tcliAgentModels = ', '');
+	const calls = [];
+	const withChannel = call => new Function('return ' + js(method)).call({ channel: { call: (...args) => { calls.push(args); return call(); } } });
+	await assert.rejects(withChannel(() => Promise.reject(new Error('canale')))('codex'), /canale/);
+	assert.deepEqual(calls[0], ['cliAgentModels', { agent: 'codex' }]);
+	assert.deepEqual(await withChannel(() => Promise.resolve({ models: ['x'] }))('codex'), []);
+	assert.deepEqual(await withChannel(() => Promise.resolve(['gpt-6-luna', 7, null, 'gpt-5.6-terra']))('codex'), ['gpt-6-luna', 'gpt-5.6-terra']);
+});
+
+test('menu: la larghezza si ricalcola solo se cambia ciò che il menu mostra', () => {
+	const { dropdownContentKey } = new Function(js(between(inputs, 'export const dropdownContentKey', 'export const VoxCustomDropdownBox')) + '; return { dropdownContentKey };')();
+	const name = option => option.name, detail = option => option.detail;
+	const options = [{ name: 'Predefinito' }, { name: 'gpt-6-luna', detail: 'elencato da codex' }];
+	const key = dropdownContentKey(options, name, detail);
+	// Un array nuovo con le stesse voci (un .filter() rifatto a ogni render) non conta.
+	assert.equal(dropdownContentKey(options.map(option => ({ ...option })), name, detail), key);
+	assert.notEqual(dropdownContentKey([...options, { name: 'gpt-5.6-terra' }], name, detail), key);
+	assert.notEqual(dropdownContentKey([options[0], { name: 'gpt-6-luna-lunghissimo', detail: 'elencato da codex' }], name, detail), key);
+	assert.notEqual(dropdownContentKey([options[0], { name: 'gpt-6-luna' }], name, detail), key);
+	// Stesse opzioni, funzione del dettaglio diversa: il menu disegna testi più lunghi e la misura va rifatta.
+	assert.notEqual(dropdownContentKey(options, name, option => option.detail && option.detail + ' (account di lavoro)'), key);
+	// Nessun testo può fingersi il confine fra due voci o fra nome e dettaglio.
+	assert.notEqual(dropdownContentKey([{ name: 'a', detail: 'b' }], name, detail), dropdownContentKey([{ name: 'a","b' }], name, detail));
+	assert.equal(dropdownContentKey(options, name), dropdownContentKey(options.map(option => ({ name: option.name })), name, detail));
+});
+
+test('menu: nome e dettaglio delle voci si accorciano in una finestra stretta', () => {
+	// Il menu è limitato alla larghezza disponibile (middleware size): un nome che non si accorcia lo farebbe scorrere.
+	assert.match(inputs, /<span className="truncate min-w-0" title=\{optionName\}>\{optionName\}<\/span>/);
+	// Il dettaglio cede tutto lo spazio prima che il nome perda anche un pixel (vedi il commento in inputs.tsx).
+	assert.match(inputs, /<span className="opacity-60 truncate max-w-64 min-w-0 shrink-\[1000000\]" title=\{optionDetail\}>/);
+});
+
+test('menu: la misura nascosta ha bordo e margini del menu, così un nome che ci sta non si tronca', () => {
+	// Senza bordo e margini (circa 34 px) il menu era più stretto delle voci e anche il nome più lungo veniva accorciato.
+	const source = between(inputs.replaceAll('\r\n', '\n'), 'export const VoxCustomDropdownBox', '\n};\n');
+	const measure = between(source, 'ref={measureRef}', '{/* Select Button */}');
+	const shown = between(source, 'ref={refs.setFloating}', '</svg>');
+	assert.match(measure, /className="[^"]*@@vox-popover[^"]*"/);
+	assert.match(shown, /className="z-\[100\] @@vox-popover"/);
+	assert.match(measure, /className="flex items-center px-2 py-1 pr-4 whitespace-nowrap"/);
+	assert.match(shown, /className=\{`flex items-center px-2 py-1 pr-4 /);
+	assert.match(measure, /<div className="w-4 flex-shrink-0" \/>/);
+	assert.match(shown, /<div className="w-4 flex justify-center flex-shrink-0">/);
 });
 
 test('menu: dopo un cambio delle opzioni la voce attiva resta la stessa', () => {

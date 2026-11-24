@@ -2,11 +2,33 @@
 import { spawn } from 'node:child_process';
 const [, , mode, prompt] = process.argv;
 if (mode === 'echo') {
-	process.stdout.write('inizio');
-	setTimeout(() => process.stdout.write('\n' + prompt), 150);
+	// L'a capo dopo «inizio»: durante lo streaming l'ultima parola si mostra solo quando è completa.
+	process.stdout.write('inizio\n');
+	setTimeout(() => process.stdout.write(prompt), 150);
 } else if (mode === 'tree' || mode === 'hold') {
 	const child = mode === 'tree' ? spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore', windowsHide: true }) : null;
-	process.stdout.write(JSON.stringify(child ? [process.pid, child.pid] : [process.pid]));
+	process.stdout.write(JSON.stringify(child ? [process.pid, child.pid] : [process.pid]) + '\n');
+	setInterval(() => {}, 1000);
+} else if (mode === 'streamsecret') {
+	// Un token spezzato fra due chunk: la prima parte da sola non ha ancora la forma di un token.
+	// Anche una sequenza ANSI spezzata fra i due chunk (ESC[3 e 1m).
+	process.stdout.write('inizio token \u001b[3');
+	setTimeout(() => process.stdout.write('1mghp_ABCD'), 150);
+	// Dopo l'ultimo chunk la CLI resta aperta ancora un po': l'aggiornamento intermedio arriva prima della chiusura.
+	setTimeout(() => { process.stdout.write('EFGHIJKL1234\u001b[0m fine\n'); setTimeout(() => {}, 300); }, 350);
+} else if (mode === 'overflow') {
+	// Oltre 16 MiB, dopo una password: l'errore arriva a metà della scrittura.
+	process.stdout.write('password=segreto123 inizio\n');
+	process.stdout.write('x '.repeat(9 * 1024 * 1024));
+	setInterval(() => {}, 1000);
+} else if (mode === 'holdsecret') {
+	// Una password già scritta, poi l'inizio di un token ancora troppo corto per riconoscerlo, e la CLI resta ferma (per
+	// Stop e timeout).
+	process.stdout.write('risposta password=segreto123 e poi ghp_ABCD');
+	setInterval(() => {}, 1000);
+} else if (mode === 'longword') {
+	// Un token seguito da migliaia di caratteri senza spazi, poi la CLI resta ferma: la parola intera resta trattenuta.
+	process.stdout.write('prima ghp_' + 'A'.repeat(5000));
 	setInterval(() => {}, 1000);
 } else if (mode === 'error') {
 	process.stderr.write('DATO_RISERVATO');

@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------*/
 
 import { t } from '../../../../common/voxI18n.js';
-import React, { forwardRef, ForwardRefExoticComponent, MutableRefObject, RefAttributes, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
+import React, { forwardRef, ForwardRefExoticComponent, MutableRefObject, RefAttributes, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { IInputBoxStyles, InputBox } from '../../../../../../../base/browser/ui/inputbox/inputBox.js';
 import { defaultCheckboxStyles, defaultInputBoxStyles, defaultSelectBoxStyles } from '../../../../../../../platform/theme/browser/defaultStyles.js';
 import { SelectBox } from '../../../../../../../base/browser/ui/selectBox/selectBox.js';
@@ -1283,6 +1283,12 @@ export const activeIndexAfterOptionsChange = <T,>(prev: number, previousOptions:
 	return Math.min(prev, options.length - 1);
 };
 
+// I testi delle voci come li disegna la misura nascosta del menu: cambiano con le opzioni ma anche con le funzioni che danno
+// nome e dettaglio, a parità di opzioni. Quando cambiano, la larghezza del menu aperto va ricalcolata; un array nuovo con
+// le stesse voci (per esempio un .filter() rifatto a ogni render) dà la stessa chiave e non la ricalcola.
+export const dropdownContentKey = <T,>(options: T[], name: (option: T) => string, detail?: (option: T) => string): string =>
+	JSON.stringify(options.map(option => [name(option), detail?.(option) || '']));
+
 export const VoxCustomDropdownBox = <T extends NonNullable<any>>({
 	options,
 	selectedOption,
@@ -1396,10 +1402,14 @@ export const VoxCustomDropdownBox = <T extends NonNullable<any>>({
 		shownOptions.current = options;
 		if (!isOpen) return;
 		setActiveIndex((prev) => activeIndexAfterOptionsChange(prev, previous, options, selectedIndex, getOptionsEqual));
-		// La larghezza viene da measureRef, che ha le opzioni nuove solo dopo il commit: si ricalcola la posizione
-		// (il middleware size rilegge la misura), altrimenti il menu resta largo quanto l'elenco di prima.
-		if (previous !== options) update();
-	}, [isOpen, options, selectedIndex, getOptionsEqual, update]);
+	}, [isOpen, options, selectedIndex, getOptionsEqual]);
+	// La larghezza viene da measureRef, che ha i testi nuovi solo dopo il commit: si ricalcola la posizione (il middleware
+	// size rilegge la misura), altrimenti il menu resta largo quanto l'elenco di prima. In un effetto di layout, così il
+	// ricalcolo parte prima del disegno e non si vede un fotogramma alla larghezza vecchia.
+	const contentKey = dropdownContentKey(options, getOptionDropdownName, getOptionDropdownDetail);
+	useLayoutEffect(() => {
+		if (isOpen) update();
+	}, [isOpen, contentKey, update]);
 
 	useEffect(() => {
 		if (!isOpen || activeIndex < 0 || activeIndex >= options.length) return;
@@ -1482,9 +1492,11 @@ export const VoxCustomDropdownBox = <T extends NonNullable<any>>({
 	return (
 		<div className={`inline-block relative ${className}`}>
 			{/* Hidden measurement div */}
+			{/* Stessi bordo e margini del menu e delle voci (@@vox-popover, px-2 pr-4): la larghezza misurata è quella che
+			serve davvero, e i trattini restano come spazio fra nome e dettaglio invece di coprire i margini. */}
 			<div
 				ref={measureRef}
-				className="opacity-0 pointer-events-none absolute -left-[999999px] -top-[999999px] flex flex-col"
+				className="opacity-0 pointer-events-none absolute -left-[999999px] -top-[999999px] flex flex-col @@vox-popover"
 				aria-hidden="true"
 			>
 				{options.map((option, index) => {
@@ -1492,7 +1504,7 @@ export const VoxCustomDropdownBox = <T extends NonNullable<any>>({
 					const optionDetail = getOptionDropdownDetail?.(option) || '';
 
 					return (
-						<div key={`${optionName}-${index}`} className="flex items-center whitespace-nowrap">
+						<div key={`${optionName}-${index}`} className="flex items-center px-2 py-1 pr-4 whitespace-nowrap">
 							<div className="w-4 flex-shrink-0" />
 							<span className="flex justify-between w-full gap-x-1">
 								<span>{optionName}</span>
@@ -1608,11 +1620,14 @@ export const VoxCustomDropdownBox = <T extends NonNullable<any>>({
 										)}
 									</div>
 									<span className="flex justify-between items-center w-full gap-x-1 min-w-0">
-										<span className="flex-shrink-0">{optionName}</span>
+										{/* In una finestra stretta il menu è più stretto delle voci: si accorciano, prima il dettaglio. Il flex
+										divide lo spazio che manca in proporzione a fattore per larghezza: con un milione il nome ne prende meno
+										di 1/64 di pixel (sotto la precisione del disegno) finché il dettaglio non è finito. */}
+										<span className="truncate min-w-0" title={optionName}>{optionName}</span>
 										{optionDetail && (
 											<>
 												{' '}
-												<span className="opacity-60 truncate max-w-64 min-w-0" title={optionDetail}>
+												<span className="opacity-60 truncate max-w-64 min-w-0 shrink-[1000000]" title={optionDetail}>
 													{optionDetail}
 												</span>
 											</>

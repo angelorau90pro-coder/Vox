@@ -43,6 +43,60 @@ for (const kind of ['timeout', 'abort']) {
 	});
 }
 
+test('streaming delle CLI a testo: ogni aggiornamento è oscurato, la risposta intera arriva solo alla fine', async () => {
+	CLI_AGENTS.copilot.buildArgs = fakeArgs('streamsecret');
+	const updates = [];
+	try {
+		// La risposta (per onFinalMessage) resta quella della CLI, ANSI a parte, anche con una sequenza spezzata fra due chunk.
+		const answer = await runFake({ onText: text => updates.push(text) });
+		assert.equal(answer, 'inizio token ghp_ABCDEFGHIJKL1234 fine');
+		// La parte del token arrivata da sola non si vede: la parola si mostra quando è completa, già oscurata. Nessun
+		// aggiornamento in chiaro alla fine: allo Stop la chat salva l'ultimo aggiornamento ricevuto.
+		assert.deepEqual(updates, ['inizio token', 'inizio token [oscurato] fine']);
+	} finally { CLI_AGENTS.copilot.buildArgs = originalArgs; }
+});
+
+test('risposta troppo grande: resta solo testo oscurato e nessun aggiornamento dopo l\'errore', async () => {
+	CLI_AGENTS.copilot.buildArgs = fakeArgs('overflow');
+	const updates = [];
+	try {
+		await assert.rejects(runFake({ onText: text => updates.push(text) }), /troppo grande/);
+		const count = updates.length;
+		await new Promise(resolve => setTimeout(resolve, 700));
+		assert.equal(updates.length, count);
+		assert.ok(updates.length > 0);
+		for (const update of updates) assert.ok(update.startsWith('password=[oscurato] inizio') && !update.includes('segreto123'));
+	} finally { CLI_AGENTS.copilot.buildArgs = originalArgs; }
+});
+
+for (const kind of ['timeout', 'abort']) {
+	test(`${kind}: il testo che resta in chat è oscurato`, async () => {
+		CLI_AGENTS.copilot.buildArgs = fakeArgs('holdsecret');
+		const controller = new AbortController();
+		const updates = [];
+		try {
+			const request = runFake({ signal: controller.signal, timeoutMs: kind === 'timeout' ? 1000 : 10000, onText: text => {
+				updates.push(text);
+				if (kind === 'abort') controller.abort();
+			} });
+			await assert.rejects(request, kind === 'timeout' ? /Timeout/ : /annullata/);
+			// Anche allo Stop o al timeout manca l'ultima parola, che la CLI fermata non completerà più: il pezzo di token
+			// (troppo corto per riconoscerlo) non esce in chiaro.
+			assert.deepEqual(updates, ['risposta password=[oscurato] e poi']);
+		} finally { CLI_AGENTS.copilot.buildArgs = originalArgs; }
+	});
+}
+
+test('streaming: una parola oltre i 4096 caratteri resta trattenuta per intero', async () => {
+	CLI_AGENTS.copilot.buildArgs = fakeArgs('longword');
+	const updates = [];
+	try {
+		await assert.rejects(runFake({ timeoutMs: 1000, onText: text => updates.push(text) }), /Timeout/);
+		// Tagliata a 4096 caratteri ne resterebbe visibile l'inizio («ghp_AAA»), troppo corto per oscurarlo.
+		assert.deepEqual(updates, ['prima']);
+	} finally { CLI_AGENTS.copilot.buildArgs = originalArgs; }
+});
+
 test('terminazione dell’albero con taskkill', { skip: process.platform !== 'win32' }, async t => {
 	// La sandbox può negare taskkill persino sui processi appena creati dal test.
 	const probe = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore', windowsHide: true });
@@ -78,6 +132,12 @@ test('parser JSON ignorano righe non valide e restituiscono solo l’ultimo risu
 	assert.equal(CLI_AGENTS.kimi.parseOutput(junk + '{"role":"assistant","content":"prima"}\n{"role":"tool","content":"nascosto"}\n{"role":"assistant","content":"finale"}'), 'finale');
 	assert.equal(CLI_AGENTS.agy.parseOutput(junk + '{"step_update":{"step_type":"agent_response","text_delta":"prima"}}\n{"step_update":{"step_type":"tool"}}\n{"step_update":{"step_type":"agent_response","text_delta":"finale"}}'), 'finale');
 	assert.equal(isCliAgentName('__proto__'), false);
+	// Eventi JSON validi ma con un testo che non è una stringa si ignorano, senza eccezioni.
+	assert.equal(CLI_AGENTS.opencode.parseOutput('{"type":"text","part":{"text":42}}\n{"type":"text","part":{"text":"finale"}}'), 'finale');
+	assert.equal(CLI_AGENTS.agy.parseOutput('{"step_update":{"step_type":"agent_response","text_delta":{"x":1}}}\n{"step_update":{"step_type":"agent_response","text_delta":"finale"}}'), 'finale');
+	// Con gli eventi già letti (runCliAgent li legge una volta per risposta ed errori) i parser usano quelli.
+	assert.equal(CLI_AGENTS.codex.parseOutput('', [{ type: 'item.completed', item: { type: 'agent_message', text: 'dagli eventi' } }]), 'dagli eventi');
+	assert.equal(CLI_AGENTS.agy.parseOutput('', [{ step_update: { step_type: 'agent_response', text_delta: 'dagli eventi' } }]), 'dagli eventi');
 });
 
 test('permessi separati e nessuna approvazione indiscriminata', () => {
@@ -115,9 +175,51 @@ test('Windows: risolve shim npm e rifiuta batch generici', { skip: process.platf
 		await writeFile(shim, '@ECHO off\r\necho %*\r\n', 'utf8');
 		await assert.rejects(resolveCliCommand(shim), /non supportato/);
 		// Shim reale di codex: il test "IF EXIST %dp0%\node.exe" non va scambiato per un eseguibile nativo.
-		await writeFile(join(temp, 'node.exe'), '', 'utf8');
+		// Come lo shim npm, il node.exe accanto allo shim vale prima del node di sistema.
+		await writeFile(join(temp, 'node.exe'), 'MZ', 'utf8');
 		await writeFile(shim, '@ECHO off\r\nIF EXIST "%dp0%\\node.exe" (\r\n  SET "_prog=%dp0%\\node.exe"\r\n) ELSE (\r\n  SET "_prog=node"\r\n)\r\n"%_prog%"  "%dp0%\\entry.js" %*\r\n', 'utf8');
+		assert.deepEqual(await resolveCliCommand(shim), { command: join(temp, 'node.exe'), args: [entry] });
+		// Uno shim che non prevede il node.exe accanto a sé (non lo nomina) usa il node di sistema anche se quel file c'è.
+		await writeFile(join(temp, 'altro.cmd'), '@ECHO off\r\n"node.exe" "%dp0%\\entry.js" %*\r\n', 'utf8');
+		assert.deepEqual(await resolveCliCommand(join(temp, 'altro.cmd')), { command: process.execPath, args: [entry] });
+		// Nemmeno se lo nomina solo un commento; e uno script citato in un commento o in un echo non è quello che parte.
+		await writeFile(join(temp, 'vecchio.js'), '', 'utf8');
+		await writeFile(join(temp, 'altro.cmd'), '@ECHO off\r\nREM "%dp0%\\node.exe" "%dp0%\\vecchio.js" %*\r\n:: "%dp0%\\vecchio.js" %*\r\necho "%dp0%\\vecchio.js" %*\r\n"node.exe" "%dp0%\\entry.js" %*\r\n', 'utf8');
+		assert.deepEqual(await resolveCliCommand(join(temp, 'altro.cmd')), { command: process.execPath, args: [entry] });
+		// Lo script deve stare nel pacchetto dello shim: un percorso che risale oltre non vale, anche se il file esiste.
+		const fuoriJs = join(dirname(temp), `${basename(temp)}-fuori.js`);
+		await writeFile(fuoriJs, '', 'utf8');
+		try {
+			await writeFile(join(temp, 'altro.cmd'), `@ECHO off\r\n"node.exe" "%dp0%\\..\\${basename(fuoriJs)}" %*\r\n`, 'utf8');
+			await assert.rejects(resolveCliCommand(join(temp, 'altro.cmd')), /non supportato/);
+		} finally { await rm(fuoriJs, { force: true }); }
+		// Un pacchetto installato con «npm link» è una giunzione verso la cartella di sviluppo: lo script lì continua a valere.
+		const sviluppo = await mkdtemp(join(folder, 'cli-link-sviluppo-'));
+		try {
+			await writeFile(join(sviluppo, 'cli.js'), '', 'utf8');
+			await symlink(sviluppo, join(temp, 'collegato'), 'junction');
+			await writeFile(join(temp, 'altro.cmd'), '@ECHO off\r\n"node.exe" "%dp0%\\collegato\\cli.js" %*\r\n', 'utf8');
+			assert.deepEqual(await resolveCliCommand(join(temp, 'altro.cmd')), { command: process.execPath, args: [join(temp, 'collegato', 'cli.js')] });
+		} finally {
+			await rmdir(join(temp, 'collegato')).catch(() => {});
+			await rm(sviluppo, { recursive: true, force: true });
+		}
+		// Un file vuoto, una cartella o una giunzione verso fuori che si chiamano node.exe non valgono: node di sistema.
+		await writeFile(join(temp, 'node.exe'), '', 'utf8');
 		assert.deepEqual(await resolveCliCommand(shim), { command: process.execPath, args: [entry] });
+		await rm(join(temp, 'node.exe'));
+		await mkdir(join(temp, 'node.exe'));
+		assert.deepEqual(await resolveCliCommand(shim), { command: process.execPath, args: [entry] });
+		await rm(join(temp, 'node.exe'), { recursive: true });
+		const fuoriNode = await mkdtemp(join(folder, 'cli-node-fuori-'));
+		try {
+			await symlink(fuoriNode, join(temp, 'node.exe'), 'junction');
+			assert.deepEqual(await resolveCliCommand(shim), { command: process.execPath, args: [entry] });
+		} finally {
+			await rmdir(join(temp, 'node.exe')).catch(() => {});
+			await rm(fuoriNode, { recursive: true, force: true });
+		}
+		await writeFile(join(temp, 'node.exe'), '', 'utf8');
 		await writeFile(shim, '@ECHO off\r\nIF EXIST "%dp0%\\node.exe" (\r\n  echo si\r\n)\r\n', 'utf8');
 		await assert.rejects(resolveCliCommand(shim), /non supportato/);
 		// Shim npm di un eseguibile nativo (altra 2.x): si avvia direttamente l'.exe del pacchetto.
@@ -207,8 +309,56 @@ test('Windows: risolve shim npm e rifiuta batch generici', { skip: process.platf
 		// Le parentesi dentro le virgolette o nei commenti non aprono un blocco.
 		await writeFile(shim, '@ECHO off\r\nREM (nota\r\nSET "x=(a"\r\n"%dp0%\\bin\\nativa.exe" %*\r\n', 'utf8');
 		assert.deepEqual(await resolveCliCommand(shim), { command: binary, args: [] });
+		// Dopo un EXIT o un GOTO incondizionati l'avvio non si raggiunge, fino a un'etichetta; un GOTO condizionale o dentro
+		// un blocco non conta. Una seconda riga di avvio irraggiungibile non rende lo shim ambiguo.
+		// Un'etichetta a cui non salta nessuno resta irraggiungibile, anche se più avanti c'è quella del GOTO.
+		for (const body of ['EXIT /B\r\n"%dp0%\\bin\\nativa.exe" %*', '@goto :eof\r\n"%dp0%\\bin\\nativa.exe" %*', 'exit 1\r\n:: commento\r\n"%dp0%\\bin\\nativa.exe" %*',
+			'GOTO fine\r\n:altro\r\n"%dp0%\\bin\\nativa.exe" %*\r\n:fine', 'EXIT /B\r\n:orfana\r\n"%dp0%\\bin\\nativa.exe" %*',
+			// Un salto che sta in un commento, in codice morto o tra virgolette non rende raggiungibile la sua etichetta.
+			'GOTO fine\r\nREM GOTO avvio\r\n:avvio\r\n"%dp0%\\bin\\nativa.exe" %*\r\n:fine', 'EXIT /B\r\nGOTO nascosto\r\n:nascosto\r\n"%dp0%\\bin\\nativa.exe" %*',
+			'echo "GOTO avvio"\r\nEXIT /B\r\n:avvio\r\n"%dp0%\\bin\\nativa.exe" %*',
+			// Un GOTO stampato da echo non è un salto, né un CALL senza «:» (avvia un programma, non un'etichetta).
+			'echo GOTO avvio\r\nEXIT /B\r\n:avvio\r\n"%dp0%\\bin\\nativa.exe" %*', 'CALL avvio\r\nEXIT /B\r\n:avvio\r\n"%dp0%\\bin\\nativa.exe" %*']) {
+			await writeFile(shim, `@ECHO off\r\n${body}\r\n`, 'utf8');
+			await assert.rejects(resolveCliCommand(shim), /non supportato/, body);
+		}
+		for (const body of ['GOTO fine\r\n:fine\r\n"%dp0%\\bin\\nativa.exe" %*', 'IF "%1"=="x" GOTO fine\r\n"%dp0%\\bin\\nativa.exe" %*\r\n:fine',
+			'IF 1==0 (\r\n  EXIT /B\r\n)\r\n"%dp0%\\bin\\nativa.exe" %*', '"%dp0%\\bin\\nativa.exe" %*\r\nEXIT /B\r\n"%dp0%\\bin\\vecchia.exe" %*',
+			// Un avvio in codice morto non rende ambiguo quello buono; un salto all'indietro raggiunge un'etichetta già passata.
+			'"%dp0%\\bin\\nativa.exe" %*\r\nEXIT /B\r\nGOTO nascosto\r\n:nascosto\r\n"%dp0%\\bin\\vecchia.exe" %*',
+			'GOTO dopo\r\n:avvio\r\n"%dp0%\\bin\\nativa.exe" %*\r\nEXIT /B\r\n:dopo\r\nGOTO avvio',
+			// Salti che sono comandi: dopo la condizione di un IF (anche con le virgolette), in un blocco, dopo & o ELSE.
+			'IF "%1"=="" GOTO avvio\r\nEXIT /B\r\n:avvio\r\n"%dp0%\\bin\\nativa.exe" %*', 'IF /I NOT "%1" == "x" GOTO avvio\r\nEXIT /B\r\n:avvio\r\n"%dp0%\\bin\\nativa.exe" %*',
+			'IF EXIST "%dp0%" (GOTO avvio)\r\nEXIT /B\r\n:avvio\r\n"%dp0%\\bin\\nativa.exe" %*', 'echo via & goto :avvio\r\nEXIT /B\r\n:avvio\r\n"%dp0%\\bin\\nativa.exe" %*',
+			'IF 1==0 (echo no) ELSE GOTO avvio\r\nEXIT /B\r\n:avvio\r\n"%dp0%\\bin\\nativa.exe" %*',
+			// Uno script JavaScript su una riga che non si raggiunge non vale: si avvia l'.exe raggiungibile.
+			'"%dp0%\\bin\\nativa.exe" %*\r\nEXIT /B\r\n"node.exe" "%dp0%\\entry.js" %*']) {
+			await writeFile(shim, `@ECHO off\r\n${body}\r\n`, 'utf8');
+			assert.deepEqual(await resolveCliCommand(shim), { command: binary, args: [] }, body);
+		}
+		// Shim con una riga JavaScript e una nativa: se lo script manca si avvia l'.exe dello stesso shim.
+		await writeFile(shim, '@ECHO off\r\nIF EXIST "%dp0%\\manca.js" (\r\n  "node.exe" "%dp0%\\manca.js" %*\r\n  EXIT /B\r\n)\r\n"%dp0%\\bin\\nativa.exe" %*\r\n', 'utf8');
+		assert.deepEqual(await resolveCliCommand(shim), { command: binary, args: [] });
+		// Anche se al posto dello script c'è una cartella.
+		await mkdir(join(temp, 'manca.js'));
+		assert.deepEqual(await resolveCliCommand(shim), { command: binary, args: [] });
+		await rm(join(temp, 'manca.js'), { recursive: true });
 		await writeFile(shim, '@ECHO off\r\n"%dp0%\\bin\\nativa.exe"   %*\r\n', 'utf8');
 		await rm(binary);
+		await assert.rejects(resolveCliCommand(shim), /non supportato/);
+	} finally { await rm(temp, { recursive: true, force: true }); }
+});
+
+test('Windows: un collegamento .exe verso un batch nella cartella dello shim si rifiuta', { skip: process.platform !== 'win32' }, async t => {
+	const temp = await mkdtemp(join(folder, 'cli-link-'));
+	try {
+		const batch = join(temp, 'script.cmd');
+		await writeFile(batch, '@ECHO off\r\necho ciao\r\n', 'utf8');
+		await mkdir(join(temp, 'bin'));
+		try { await symlink(batch, join(temp, 'bin', 'link.exe'), 'file'); }
+		catch (error) { if (error.code === 'EPERM') { t.skip('Windows non concede i collegamenti simbolici (serve la modalità sviluppatore)'); return; } throw error; }
+		const shim = join(temp, 'link.cmd');
+		await writeFile(shim, '@ECHO off\r\n"%dp0%\\bin\\link.exe" %*\r\n', 'utf8');
 		await assert.rejects(resolveCliCommand(shim), /non supportato/);
 	} finally { await rm(temp, { recursive: true, force: true }); }
 });
@@ -231,12 +381,66 @@ test('oscuramento: valori tra virgolette, a capo, non chiusi e «API key» con l
 		// Credenziali Basic dopo Authorization e token GitHub ghu_/ghs_/ghr_; «basic» da solo resta.
 		['Error: Authorization: Basic dXNlcjpwYXNzd29yZA== rejected', /Authorization: Basic \[oscurato\] rejected$/],
 		['Error: bad credentials ghu_abcdef123456 ghs_abcdef123456 ghr_abcdef123456', /credentials \[oscurato\] \[oscurato\] \[oscurato\]$/],
+		['Error: keys sk-proj-abcdef12345678 xoxb-1234567890-abcdef', /keys \[oscurato\] \[oscurato\]$/],
+		// JSON serializzato due volte: virgolette con il backslash dopo il nome e intorno al valore. \\\" è una virgoletta
+		// dentro il valore, \\\\ un backslash alla fine del valore; senza chiusura si oscura il resto.
+		[String.raw`Error: {\"password\":\"abc segreto\"} failed`, /\{\\"password\\":\\"\[oscurato\]\\"\} failed$/],
+		[String.raw`Error: {\"password\":\"a\\\"b segreto\"} failed`, /\{\\"password\\":\\"\[oscurato\]\\"\} failed$/],
+		[String.raw`Error: {\"password\":\"abc segreto\\\\\"} failed`, /\{\\"password\\":\\"\[oscurato\]\\"\} failed$/],
+		[String.raw`Error: \"password\":\"abc segreto senza fine`, /\\"password\\":\\"\[oscurato\]$/],
+		[String.raw`Error: {\"Authorization\":\"Basic dXNlcjpwYXNz\"} failed`, /\{\\"Authorization\\":\\"Basic \[oscurato\]\\"\} failed$/],
+		// Bearer e Basic con il valore tra virgolette.
+		['Error: Authorization: Basic "dXNlcjpwYXNz" failed', /Basic "\[oscurato\]" failed$/],
+		['Error: Authorization: Bearer "eyJabc.def" failed', /Bearer "\[oscurato\]" failed$/],
+		// CSI a 8 bit e OSC (collegamento del terminale) dentro il nome della chiave non ne impediscono l'oscuramento.
+		['Error: \u009b31mpassword\u009b0m=segreto123 failed', /password=\[oscurato\] failed$/],
+		['Error: \u001b]8;;https://esempio\u0007token=segreto123\u001b]8;;\u001b\\ failed', /token=\[oscurato\] failed$/],
+		// U+009B seguito da «[» vale come ESC [; un controllo C1 rimasto da solo si toglie; un OSC lunghissimo dentro il nome
+		// non conta, e uno senza fine nasconde il resto, come in un terminale.
+		['Error: pass\u009b[1mword=segreto123 failed', /password=\[oscurato\] failed$/],
+		['Error: pass\u0085word=segreto123 failed', /password=\[oscurato\] failed$/],
+		[`Error: pass\u001b]${'a'.repeat(5000)}\u0007word=segreto123 failed`, /password=\[oscurato\] failed$/],
+		['Error: rifiutato password\u009d=segreto123 failed', /Error: rifiutato password$/],
+		// Le altre sequenze ESC: con byte intermedi (ESC ( B di «tput sgr0»), di un carattere (ESC 7, ESC =, ESC M, ESC c),
+		// le stringhe DCS e APC (anche a 8 bit); un ESC davanti a una minuscola si toglie da solo e «password» resta intera.
+		['Error: pass\u001b(Bword=segreto123 failed', /password=\[oscurato\] failed$/],
+		['Error: \u001b(B\u001b[mtoken=segreto123\u001b7 \u001b=\u001bM\u001bcfailed', /token=\[oscurato\] failed$/],
+		['Error: pass\u001bword=segreto123 failed', /password=\[oscurato\] failed$/],
+		['Error: pass\u001bPq#0;2;0;0;0\u001b\\word=segreto123 failed', /password=\[oscurato\] failed$/],
+		['Error: pass\u009fapc\u009cword=segreto123 \u0090dcs\u009cfailed', /password=\[oscurato\] failed$/],
+		['Error: token=segreto123 \u001b', /token=\[oscurato\]$/],
+		// Bearer e Basic in JSON: «\/» e «\uXXXX» stanno dentro il token, la virgoletta con il backslash lo chiude.
+		[String.raw`Error: {\"Authorization\":\"Bearer segreto\/coda\/fondo\"} failed`, /\{\\"Authorization\\":\\"Bearer \[oscurato\]\\"\} failed$/],
+		[String.raw`Error: {\"Authorization\":\"Basic segreto+coda==\"} failed`, /\{\\"Authorization\\":\\"Basic \[oscurato\]\\"\} failed$/],
+		[String.raw`Error: "Authorization": "Bearer segreto\/coda" failed`, /"Bearer \[oscurato\]" failed$/],
+		// Serializzato due volte: gli escape hanno due backslash e restano dentro il token.
+		[String.raw`Error: {\"Authorization\":\"Bearer segreto\\\/coda\\u0031fondo\"} failed`, /\{\\"Authorization\\":\\"Bearer \[oscurato\]\\"\} failed$/],
+		[String.raw`Error: {\"Authorization\":\"Basic segreto\\\/coda==\"} failed`, /\{\\"Authorization\\":\\"Basic \[oscurato\]\\"\} failed$/],
 	];
 	for (const [stderr, expected] of cases) {
 		const message = describeCliFailure('prova', stderr);
 		assert.match(message, expected, stderr);
-		assert.doesNotMatch(message, /fittizio|abc123|abcdef|riga|virgolette|chiusa|a b c/, stderr);
+		assert.doesNotMatch(message, /fittizio|abc123|abcdef|riga|virgolette|chiusa|a b c|segreto|coda|fondo|dXNl|eyJ|proj|apc|dcs|q#0|\u001b|[\u0080-\u009f]/, stderr);
 	}
+	// JSON serializzato davvero due volte, con virgolette e backslash dentro il valore: non ne esce nessun pezzo.
+	for (const value of ['alpha" beta gamma', 'alpha\\ beta gamma', 'alpha\\" beta gamma', 'alpha beta gamma\\']) {
+		const message = describeCliFailure('prova', `Error: ${JSON.stringify(JSON.stringify({ password: value, dopo: 'visibile' }))}`);
+		assert.doesNotMatch(message, /alpha|beta|gamma/, value);
+		assert.match(message, /\[oscurato\]\\",\\"dopo\\":\\"visibile/, value);
+	}
+	// Un Bearer vero serializzato due volte, con lo slash scritto «\/» prima della seconda serializzazione.
+	const bearer = JSON.stringify(JSON.stringify({ Authorization: 'Bearer alfa/beta' }).replace('/', '\\/'));
+	assert.doesNotMatch(describeCliFailure('prova', `Error: ${bearer} rejected`), /alfa|beta/);
+	// Valori di milioni di caratteri, anche fatti di escape: niente eccezioni (una regex con un'alternanza ripetuta
+	// esaurirebbe lo stack) e niente in chiaro.
+	for (const value of ['a'.repeat(12e6), 'a\\/'.repeat(4e6)])
+		assert.match(describeCliFailure('prova', `Error: Bearer ${value} rejected`), /Bearer \[oscurato\] rejected$/);
+	// Parole comuni che cominciano come un prefisso di token: senza il separatore del formato restano.
+	for (const word of ['ghostscript-wrapper-tool', 'skyscrapers-and-more', 'pkgconfig-wrapper-missing', 'xoxbabcdefghijkl'])
+		assert.match(describeCliFailure('prova', `Error: ${word} failed`), new RegExp(`${word} failed$`), word);
+	// Un campo di un evento JSON fatto solo di colori non nasconde la causa scritta in un altro campo.
+	const colori = JSON.stringify({ type: 'turn.failed', message: '\u001b[31m \u001b[0m', error: { message: 'quota reached' } });
+	assert.match(describeCliFailure('prova', '', colori), /quota reached$/);
 	// Continuazione di un valore su più righe con una parola «utile»: l'ultima riga non esce in chiaro né da stdout né da stderr.
 	const multi = 'password: "segreto\nancora invalid"\n';
 	assert.doesNotMatch(describeCliFailure('prova', '', multi), /segreto|ancora/);
@@ -340,7 +544,7 @@ test('modelli di codex dell\'account dalla sua cache (models_cache.json)', async
 	const home = await mkdtemp(join(folder, 'codex-home-'));
 	const cache = join(home, 'models_cache.json');
 	const write = models => writeFile(cache, JSON.stringify({ fetched_at: '2026-11-24T07:25:46Z', client_version: '0.171.0', models }), 'utf8');
-	const savedHome = process.env.CODEX_HOME;
+	const savedHome = process.env.CODEX_HOME, savedCwd = process.cwd();
 	try {
 		// Visibili in ordine di priorità crescente; nascosti, slug non validi, voci non oggetto e duplicati si scartano;
 		// una priorità non numerica va in fondo, a parità resta l'ordine del file.
@@ -365,7 +569,9 @@ test('modelli di codex dell\'account dalla sua cache (models_cache.json)', async
 		process.env.CODEX_HOME = home;
 		assert.deepEqual((await listCliAgentModels('codex')).slice(0, 1), ['gpt-6-luna']);
 		// Un CODEX_HOME relativo non si risolve dalla cartella dell'app: codex lo risolverebbe dal workspace. Il percorso
-		// relativo punta davvero alla cache, quindi senza il controllo il test troverebbe i modelli.
+		// relativo punta davvero alla cache, quindi senza il controllo il test troverebbe i modelli. Si parte dalla cartella
+		// del test: da un'altra unità non esisterebbe un percorso relativo.
+		process.chdir(folder);
 		const relativeHome = relative(process.cwd(), home);
 		assert.ok(relativeHome && !isAbsolute(relativeHome));
 		process.env.CODEX_HOME = relativeHome;
@@ -402,6 +608,7 @@ test('modelli di codex dell\'account dalla sua cache (models_cache.json)', async
 		await mkdir(cache);
 		assert.deepEqual(await listCliAgentModels('codex', home), []);
 	} finally {
+		process.chdir(savedCwd);
 		if (savedHome === undefined) delete process.env.CODEX_HOME; else process.env.CODEX_HOME = savedHome;
 		await rm(home, { recursive: true, force: true });
 	}
