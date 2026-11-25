@@ -25,8 +25,8 @@ function harness({ spawnError = false, exitCode = 0, chunks } = {}) {
 		});
 		return child;
 	};
-	const names = ['spawn', 'execFile', 'access', 'readFile', 'mkdtemp', 'writeFile', 'rm', 'homedir', 'tmpdir', 'dirname', 'isAbsolute', 'join', 'resolve'];
-	const values = [spawn, assert.fail, async () => {}, assert.fail, async () => path.join(cwd, 'temp-finto'), async (name, value) => { files.set(name, value); }, async name => { removed.push(name); files.clear(); }, () => cwd, () => cwd, path.dirname, path.isAbsolute, path.join, path.resolve];
+	const names = ['spawn', 'execFile', 'access', 'readFile', 'mkdtemp', 'writeFile', 'rm', 'homedir', 'tmpdir', 'dirname', 'isAbsolute', 'join', 'resolve', 'stat'];
+	const values = [spawn, assert.fail, async () => {}, assert.fail, async () => path.join(cwd, 'temp-finto'), async (name, value) => { files.set(name, value); }, async name => { removed.push(name); files.clear(); }, () => cwd, () => cwd, path.dirname, path.isAbsolute, path.join, path.resolve, async () => ({ isFile: () => true, size: 1 })];
 	return { ...evaluate(...names, source + '; return { runCliAgent, CLI_AGENTS };')(...values), calls, files, removed };
 }
 const run = (h, agent, options = {}) => h.runCliAgent({ agent, prompt, cwd, command: process.execPath, onText() {}, ...options });
@@ -143,6 +143,41 @@ test('il testo estratto dagli eventi JSON arriva in chat senza sequenze ANSI', a
 	assert.deepEqual(updates, ['risposta finale']);
 	// Solo colori: nessuna risposta, non una risposta vuota.
 	await assert.rejects(run(harness({ chunks: [JSON.stringify({ type: 'item.completed', item: { type: 'agent_message', text: '\u001b[31m\u001b[0m' } }) + '\n'] }), 'codex', { prompt: 'breve' }));
+});
+
+test('un evento JSON fatto solo di colori non sostituisce la risposta di prima', async () => {
+	const event = text => JSON.stringify({ type: 'item.completed', item: { type: 'agent_message', text } }) + '\n';
+	assert.equal(await run(harness({ chunks: [event('risposta'), event('\u001b[0m')] }), 'codex', { prompt: 'breve' }), 'risposta');
+	// Una sequenza rimasta a metà in fondo al messaggio non lascia i suoi parametri nel testo.
+	assert.equal(await run(harness({ chunks: [event('fine\u001b[31')] }), 'codex', { prompt: 'breve' }), 'fine');
+	const h = harness();
+	assert.equal(h.CLI_AGENTS.kimi.parseOutput('{"role":"assistant","content":"ok"}\n{"role":"assistant","content":"\\u001b[0m"}'), 'ok');
+	assert.equal(h.CLI_AGENTS.opencode.parseOutput('{"type":"text","part":{"text":"ok"}}\n{"type":"text","part":{"text":"\\u001b[0m"}}'), 'ok');
+	assert.equal(h.CLI_AGENTS.agy.parseOutput('{"step_update":{"step_type":"agent_response","text_delta":"ok\\u001b[31"}}'), 'ok');
+	assert.equal(h.CLI_AGENTS.agy.parseOutput('{"step_update":{"step_type":"agent_response","text_delta":"ok\\u001b[31\\n"}}'), 'ok');
+});
+
+test('Stop dell\'utente: nessun aggiornamento dopo l\'annullamento, anche con testo arrivato e non ancora mostrato', async () => {
+	// La CLI finta resta aperta e non ha pid: allo Stop la richiesta finisce subito, senza taskkill.
+	let child;
+	const spawn = () => {
+		child = new EventEmitter();
+		child.stdout = new EventEmitter(); child.stdout.setEncoding = () => {};
+		child.stderr = new EventEmitter(); child.stderr.setEncoding = () => {};
+		return child;
+	};
+	const names = ['spawn', 'execFile', 'access', 'readFile', 'mkdtemp', 'writeFile', 'rm', 'homedir', 'tmpdir', 'dirname', 'isAbsolute', 'join', 'resolve', 'stat'];
+	const values = [spawn, assert.fail, async () => {}, assert.fail, assert.fail, assert.fail, assert.fail, () => cwd, () => cwd, path.dirname, path.isAbsolute, path.join, path.resolve, async () => ({ isFile: () => true, size: 1 })];
+	const { runCliAgent } = evaluate(...names, source + '; return { runCliAgent };')(...values);
+	const controller = new AbortController();
+	const updates = [];
+	const request = runCliAgent({ agent: 'copilot', prompt: 'breve', cwd, command: process.execPath, signal: controller.signal, onText: text => updates.push(text) });
+	while (!child) await new Promise(resolve => setTimeout(resolve, 1));
+	child.stdout.emit('data', 'uno due tre ');
+	controller.abort();
+	await assert.rejects(request, /annullata/);
+	// La chat ha già salvato quello che aveva: un aggiornamento dopo lo Stop andrebbe perso.
+	assert.deepEqual(updates, []);
 });
 
 test('ANSI spezzate: ogni confine conserva il risultato della pulizia completa', async () => {

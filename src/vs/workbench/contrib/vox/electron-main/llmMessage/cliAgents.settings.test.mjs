@@ -178,7 +178,7 @@ test('il sottomenu rilegge i modelli di codex a ogni apertura e tiene solo l\'ul
 	// Con i testi nuovi a menu aperto si ricalcolano posizione e larghezza (measureRef ha già l'elenco nuovo), prima
 	// del disegno (effetto di layout) e solo se cambia ciò che il menu mostra (la chiave dei testi).
 	const optionsEffect = between(inputs.replaceAll('\r\n', '\n'), '\tconst shownOptions = useRef(options);', '\n\n');
-	assert.match(optionsEffect, /\n\tconst contentKey = dropdownContentKey\(options, getOptionDropdownName, getOptionDropdownDetail\);\n\tuseLayoutEffect\(\(\) => \{\n\t\tif \(isOpen\) update\(\);\n\t\}, \[isOpen, contentKey, update\]\);$/);
+	assert.match(optionsEffect, /\n\tconst contentKey = isOpen \? dropdownContentKey\(options, getOptionDropdownName, getOptionDropdownDetail\) : '';\n\tuseLayoutEffect\(\(\) => \{\n\t\tif \(isOpen\) update\(\);\n\t\}, \[isOpen, contentKey, update\]\);$/);
 	assert.doesNotMatch(optionsEffect.slice(0, optionsEffect.indexOf('const contentKey')), /update\(\)/);
 	const source = between(dropdown, '\tconst lastRequest = useRef(0)', '\n\n\t// Costruisci le opzioni');
 	const pending = [];
@@ -264,6 +264,10 @@ test('menu: la misura nascosta ha bordo e margini del menu, così un nome che ci
 	assert.match(measure, /className="flex items-center px-2 py-1 pr-4 whitespace-nowrap"/);
 	assert.match(shown, /className=\{`flex items-center px-2 py-1 pr-4 /);
 	assert.match(measure, /<div className="w-4 flex-shrink-0" \/>/);
+	// Il dettaglio solo se c'è, come nella voce, e niente trattini: in fondo solo lo spazio della barra di scorrimento.
+	assert.match(measure, /\{optionDetail && <span className="truncate max-w-64">\{optionDetail\}<\/span>\}/);
+	assert.doesNotMatch(measure, /___/);
+	assert.match(measure, /<div className="w-2\.5 flex-shrink-0" \/>/);
 	assert.match(shown, /<div className="w-4 flex justify-center flex-shrink-0">/);
 });
 

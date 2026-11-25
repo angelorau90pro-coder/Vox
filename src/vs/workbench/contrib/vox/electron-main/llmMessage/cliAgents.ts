@@ -5,7 +5,7 @@
 
 import { t } from '../../common/voxI18n.js';
 import { spawn, execFile } from 'node:child_process';
-import { access, readFile, mkdtemp, open, realpath, stat, writeFile, rm } from 'node:fs/promises';
+import { access, readFile, readdir, mkdtemp, open, realpath, stat, writeFile, rm } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
 import { constants as fsConstants } from 'node:fs';
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
@@ -19,18 +19,22 @@ const modelArgs = (model?: string, flag = '--model') => model ? [flag, model] : 
 // le altre sequenze ESC: con byte intermedi (ESC ( B, che «tput sgr0» scrive di continuo) e di un carattere solo
 // (ESC 7, ESC =, ESC M, ESC \, ESC c...).
 // Come in un terminale, il corpo di una stringa di controllo non si vede mai: finisce al terminatore (BEL, ESC \ o U+009C),
-// alla sequenza dopo (ESC o un'altra apertura a 8 bit) oppure alla fine del testo, anche se è lunghissimo; così una
+// alla sequenza dopo (ESC o un'altra apertura a 8 bit, CSI U+009B compresa) oppure alla fine del testo, anche se è lunghissimo; così una
 // stringa fra «pass» e «word» non impedisce l'oscuramento di «password». Il corpo esclude i caratteri che aprono o
 // chiudono una sequenza e una delle uscite riesce sempre: la ricerca resta lineare.
 // Un ESC seguito da una minuscola che non sia «c» non è una sequenza usata dalle CLI: si toglie solo l'ESC, così «pass»,
 // ESC e «word» restano «password» e il valore si oscura (un terminale ne nasconderebbe anche la «w»).
-// `ANSI_TAIL` è una sequenza ancora a metà in fondo al testo: una CSI o un ESC con i soli byte intermedi (o da solo).
+// `ANSI_TAIL` è una sequenza ancora a metà in fondo al testo o a una riga: una CSI o un ESC con i soli byte intermedi (o
+// da solo), seguiti dalla fine del testo o da un a capo (stderr finisce quasi sempre con un a capo).
 // U+009B vale come ESC [ anche se è seguito da «[». Dopo si tolgono gli ESC e i controlli C1 (U+0080-U+009F) rimasti fuori
 // da una sequenza: non sono mai testo e, lasciati dentro un nome di chiave, ne impedirebbero l'oscuramento.
-const ANSI = /(?:\x1b\[|\x9b\[?)[0-?]*[ -/]*[@-~]|(?:\x1b[\]PX^_]|[\x90\x98\x9d-\x9f])[^\x07\x1b\x90\x98\x9c-\x9f]*(?:\x07|\x1b\\|\x9c|(?=[\x1b\x90\x98\x9d-\x9f])|$)|\x1b[ -/]+[0-~]|\x1b[0-_c]/g;
-const ANSI_TAIL = /(?:\x1b\[|\x9b\[?)[0-?]*[ -/]*$|\x1b[ -/]*$/;
+const ANSI = /(?:\x1b\[|\x9b\[?)[0-?]*[ -/]*[@-~]|(?:\x1b[\]PX^_]|[\x90\x98\x9d-\x9f])[^\x07\x1b\x90\x98\x9b-\x9f]*(?:\x07|\x1b\\|\x9c|(?=[\x1b\x90\x98\x9b\x9d-\x9f])|$)|\x1b[ -/]+[0-~]|\x1b[0-_c]/g;
+const ANSI_TAIL = /(?:\x1b\[|\x9b\[?)[0-?]*[ -/]*(?=\r?\n|$)|\x1b[ -/]*(?=\r?\n|$)/g;
 const stripAnsi = (text: string) => text.replace(ANSI, '').replace(/[\x1b\x80-\x9f]/g, '');
 const clean = (stdout: string) => stripAnsi(stdout).trim();
+// Testo estratto da un evento JSON: senza ANSI, anche una sequenza rimasta a metà in fondo, prima di vedere se è vuoto (un
+// evento fatto solo di colori non sostituisce la risposta di prima).
+const eventText = (text: unknown) => typeof text === 'string' ? stripAnsi(text.replace(ANSI_TAIL, '')).trim() : '';
 const events = (stdout: string): any[] => stdout.split('\n').flatMap(line => {
 	try { const event = JSON.parse(line); return event && typeof event === 'object' && !Array.isArray(event) ? [event] : []; } catch { return []; }
 });
@@ -38,7 +42,8 @@ const events = (stdout: string): any[] => stdout.split('\n').flatMap(line => {
 const codexAnswer = (stdout: string, list = events(stdout)) => {
 	let last = '';
 	for (const event of list) {
-		if (event.type === 'item.completed' && event.item?.type === 'agent_message' && typeof event.item.text === 'string' && event.item.text.trim()) last = event.item.text.trim();
+		const text = event.type === 'item.completed' && event.item?.type === 'agent_message' ? eventText(event.item.text) : '';
+		if (text) last = text;
 	}
 	return last;
 };
@@ -49,14 +54,15 @@ const opencodeAnswer = (stdout: string, list = events(stdout)) => {
 	for (const event of list) {
 		if (event.type === 'step_start') step = [];
 		// Solo testo vero: un evento JSON valido ma con un altro tipo non deve far fallire la lettura.
-		else if (event.type === 'text' && typeof event.part?.text === 'string' && event.part.text.trim()) { step.push(event.part.text.trim()); last = step; }
+		else if (event.type === 'text') { const text = eventText(event.part?.text); if (text) { step.push(text); last = step; } }
 	}
 	return last.join('\n\n');
 };
 const kimiAnswer = (stdout: string, list = events(stdout)) => {
 	let last = '';
 	for (const event of list) {
-		if (event?.role === 'assistant' && typeof event.content === 'string' && event.content.trim()) last = event.content.trim();
+		const text = event?.role === 'assistant' ? eventText(event.content) : '';
+		if (text) last = text;
 	}
 	return last;
 };
@@ -67,7 +73,7 @@ const agyAnswer = (stdout: string, list = events(stdout)) => {
 		if (step?.step_type === 'tool') answer = '';
 		else if (step?.step_type === 'agent_response' && typeof step.text_delta === 'string') answer += step.text_delta;
 	}
-	return answer.trim();
+	return eventText(answer);
 };
 
 export const CLI_AGENTS = {
@@ -117,50 +123,172 @@ const where = (command: string): Promise<string[]> => new Promise(resolvePaths =
 	});
 });
 
-// Righe di uno shim batch con la loro raggiungibilità. Dopo un EXIT o un GOTO incondizionati (a inizio riga, fuori da
-// parentesi, non dopo una continuazione) le righe non si raggiungono fino a un'etichetta («:nome») a cui salta un GOTO o un
-// CALL di una riga raggiungibile: un'etichetta che nessuno chiama, o chiamata solo da un commento o da codice morto, resta
-// irraggiungibile. Un salto all'indietro rende raggiungibile un'etichetta già passata: si ripete la lettura finché i salti
-// trovati non cambiano (crescono soltanto, quindi le letture sono al massimo una per etichetta). `top` dice se la riga sta
-// fuori da blocchi tra parentesi (IF ... ( ... )) e non segue una riga che continua con ^; `comment` se è un REM o un «::».
+// Cartelle in cui gli installer ufficiali mettono le CLI su Windows, anche quando non le aggiungono al PATH (devin con
+// static.devin.ai/cli/setup.ps1) o quando Vox è partito prima che il PATH cambiasse: si guardano solo se il PATH non
+// trova il comando. «*» è una cartella o un nome che cambia con la versione: vale la più recente per nome.
+const KNOWN_CLI_PATHS: Record<string, string[][]> = {
+	codex: [['LOCALAPPDATA', 'OpenAI', 'Codex', 'bin', '*', 'codex.exe'], ['LOCALAPPDATA', 'Microsoft', 'WinGet', 'Packages', 'OpenAI.Codex_*', 'codex-*-pc-windows-msvc.exe']],
+	agy: [['LOCALAPPDATA', 'agy', 'bin', 'agy.exe'], ['LOCALAPPDATA', 'Microsoft', 'WinGet', 'Packages', 'Google.AntigravityCLI_*', 'agy.exe']],
+	devin: [['LOCALAPPDATA', 'devin', 'cli', 'bin', 'devin.exe']],
+	copilot: [['LOCALAPPDATA', 'Microsoft', 'WinGet', 'Packages', 'GitHub.Copilot_*', 'copilot.exe'], ['LOCALAPPDATA', 'GitHubCopilotCLI', 'copilot.exe']],
+	opencode: [['LOCALAPPDATA', 'Microsoft', 'WinGet', 'Packages', 'SST.opencode_*', 'opencode.exe']],
+	kimi: [['HOME', '.kimi-code', 'bin', 'kimi.exe']],
+	altra: [['HOME', '.local', 'bin', 'altra.exe']],
+};
+const knownCliPaths = async (command: string): Promise<string[]> => {
+	if (process.platform !== 'win32' || !Object.prototype.hasOwnProperty.call(KNOWN_CLI_PATHS, command)) return [];
+	const bases: Record<string, string | undefined> = { LOCALAPPDATA: process.env.LOCALAPPDATA, APPDATA: process.env.APPDATA, HOME: homedir() };
+	// Gli shim npm globali stanno in %APPDATA%\npm.
+	const patterns = [...KNOWN_CLI_PATHS[command], ['APPDATA', 'npm', `${command}.cmd`]];
+	const found: string[] = [];
+	for (const [base, ...parts] of patterns) {
+		let paths = bases[base] && isAbsolute(bases[base]!) ? [bases[base]!] : [];
+		for (const part of parts) {
+			if (!part.includes('*')) { paths = paths.map(path => join(path, part)); continue; }
+			const name = new RegExp(`^${part.replace(/[.+?^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*')}$`, 'i');
+			paths = (await Promise.all(paths.map(async path => (await readdir(path).catch(() => [] as string[]))
+				.filter(entry => name.test(entry)).sort((a, b) => b.localeCompare(a, undefined, { numeric: true })).map(entry => join(path, entry))))).flat();
+		}
+		for (const path of paths) if (await nonEmptyFile(path)) found.push(path);
+	}
+	return found;
+};
+
+// Righe di uno shim batch con la loro raggiungibilità e i comandi che cmd esegue davvero (regole provate su cmd.exe). Una
+// riga che finisce con un ^ continua sulla successiva, che le si attacca: il ^ fa da escape al suo primo carattere (con
+// «echo a ^» e poi « & b», b parte; con «echo a ^» e poi «& b» la & è un carattere). Non continua se dopo il ^ ci sono
+// spazi, con «^^» (un ^ letterale), fra virgolette, dopo una virgoletta letterale («echo ^"ok"» finisce con una
+// virgoletta) o in una riga con un REM (anche dopo & o dopo «) ELSE»), mentre un «::» continua: la riga dopo fa parte
+// del commento. Dopo un EXIT o un
+// GOTO incondizionati (a inizio riga o dopo un «&» semplice, fuori da parentesi e da un IF o un FOR) le righe non si
+// raggiungono fino a un'etichetta («:nome») a cui salta un GOTO o un CALL di una riga raggiungibile: un'etichetta che
+// nessuno chiama, o chiamata solo da un commento o da codice morto, resta irraggiungibile. Un salto all'indietro rende
+// raggiungibile un'etichetta già passata: si ripete la lettura finché i salti trovati non cambiano (crescono soltanto,
+// quindi le letture sono al massimo una per etichetta). `top` dice se la riga comincia fuori da blocchi tra parentesi
+// (IF ... ( ... )) e non è il seguito di una riga continuata; `commands` sono i comandi della riga, con il seguito
+// attaccato (le righe del seguito non ne hanno: i loro comandi stanno nella riga che continua).
 // Lo shim npm vero ha «GOTO start», «:find_dp0» (chiamata da «CALL :find_dp0»), «EXIT /b», «:start» e poi l'avvio, che
-// resta raggiungibile.
-type ShimLine = { line: string; reachable: boolean; top: boolean; comment: boolean };
-// Condizione di un IF, con il testo tra virgolette già ridotto a "": IF [/I] [NOT] EXIST x, DEFINED x, ERRORLEVEL n,
-// a==b, a EQU b...
-const IF_PREFIX = /^if\s+(?:\/i\s+)?(?:not\s+)?(?:(?:exist|defined|errorlevel|cmdextversion)\s+\S+|\S+?\s*==\s*\S+|\S+\s+(?:equ|neq|lss|leq|gtr|geq)\s+\S+)\s+/i;
-// Salti di una riga: un GOTO (etichetta con o senza «:») o un CALL :etichetta solo dove sono un comando, cioè a inizio
-// riga o dopo &, &&, ||, |, una parentesi, ELSE o la condizione di un IF; non dentro un echo né fra virgolette. Un CALL
-// senza «:» avvia un altro programma, non un'etichetta.
-const jumpsOf = (line: string) => line.replace(/"[^"]*"?/g, '""').split(/&&|\|\||[&|()]/).flatMap(segment => {
-	let command = segment.trim().replace(/^@\s*/, '');
-	for (let previous = ''; previous !== command;) { previous = command; command = command.replace(IF_PREFIX, '').replace(/^else\s+/i, ''); }
-	const target = command.match(/^(?:goto\s+:?|call\s+:)([^\s:&|()<>^"]+)/i)?.[1];
+// resta raggiungibile; l'ultima riga è «endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & "%_prog%"
+// "%dp0%\...\cli.js" %*»: il GOTO verso un'etichetta che non c'è fallisce, cmd esegue il resto della riga e poi chiude lo
+// shim.
+// Nel dubbio una riga resta raggiungibile: una riga di avvio in più rende lo shim ambiguo e lo fa rifiutare, mentre una
+// riga creduta irraggiungibile a torto farebbe scegliere un altro avvio.
+type ShimLine = { line: string; reachable: boolean; top: boolean; commands: ShimCommand[] };
+// Condizione di un IF, con il testo tra virgolette già ridotto a x: IF [/I] [NOT] EXIST x, DEFINED x, ERRORLEVEL n,
+// a==b, a EQU b... Gli operandi non comprendono separatori («IF 1==1 echo a&b»: la condizione è «1==1»).
+const IF_PREFIX = /^if\s+(?:\/i\s+)?(?:not\s+)?(?:(?:exist|defined|errorlevel|cmdextversion)\s+[^\s&|()]+|[^\s&|()]+?\s*==\s*[^\s&|()]+|[^\s&|()]+\s+(?:equ|neq|lss|leq|gtr|geq)\s+[^\s&|()]+)\s*/i;
+// Intestazione di un FOR fino a DO, con la lista fra parentesi («FOR %%a IN (x y) DO»), che non è un blocco.
+const FOR_PREFIX = /^for\s+(?:\/[a-z]\s+(?:"[^"]*"\s+|[^\s"%&|()]+\s+)?)*%%?~?[a-z]\s+in\s*\([^)]*\)\s*do\b\s*/i;
+// La riga con la stessa lunghezza ma senza ciò che non è sintassi: il testo fra virgolette diventa «x» (le virgolette
+// restano) e così un carattere preceduto da ^ insieme al ^ («^&» è una «&» letterale, non un separatore).
+const plainShimLine = (line: string) => line.replace(/"[^"]*"?|\^[\s\S]?/g, text => text[0] !== '"' ? 'x'.repeat(text.length)
+	: text.length > 1 && text.endsWith('"') ? `"${'x'.repeat(text.length - 2)}"` : `"${'x'.repeat(text.length - 1)}`);
+// Un ^ da solo proprio in fondo alla riga, fuori dalle virgolette. Si legge come cmd, da sinistra, virgolette e ^ insieme:
+// «^"» è una virgoletta letterale che non apre un testo fra virgolette (con «echo ^"ok"» la riga finisce con una
+// virgoletta, non con un ^), «^^» è un ^ letterale e un ^ fra virgolette è un carattere qualsiasi.
+const endsWithCaret = (line: string) => { const tokens = line.match(/"[^"]*"?|\^[\s\S]?|[^"^]+/g); return !!tokens && tokens[tokens.length - 1] === '^'; };
+const SHIM_LABEL = /^\s*:([^\s:&|()<>^"]+)/;
+// Un comando di uno shim: `separator` è quello che lo precede; `conditional` dice che dipende da un IF o da un FOR, che
+// segue una parentesi o che sta in un blocco: per prudenza non chiude mai il flusso né la riga.
+type ShimCommand = { command: string; separator: string; conditional: boolean };
+// Comandi di una riga, come li esegue cmd:
+// - si separano con &, &&, || e |, non fra virgolette o dopo ^;
+// - un comando comincia dopo «@», la condizione di un IF, l'intestazione di un FOR ed ELSE, che si tolgono. Il corpo di un
+//   IF senza parentesi arriva a fine riga, anche oltre & («IF 1==0 echo a & exit /b» non esce): tutto ciò che segue resta
+//   condizionale, e così ciò che sta in un blocco («exit /b) else (...)» esegue l'ELSE);
+// - una parentesi aperta è un blocco solo dove comincia un comando, e una chiusa solo dentro un blocco: in «echo (testo)»
+//   sono caratteri qualsiasi. `depth` è la profondità dei blocchi all'inizio della riga, e la funzione dà quella alla fine;
+// - un REM o un «:» in mezzo alla riga ne fanno commento il resto, anche una «)» («rem nota )» non chiude il blocco);
+//   `rem` dice se la riga ha un REM;
+// - con `cut`, dopo un EXIT, un GOTO :EOF o un GOTO verso un'etichetta di `labels` eseguiti comunque (a inizio riga o
+//   dopo un & semplice, non condizionali) il resto della riga non parte. Un GOTO verso un'etichetta che non c'è fallisce:
+//   il resto della riga parte (il trucco dello shim npm, con «|| title ...»), poi lo shim finisce. Le parentesi del resto
+//   contano comunque: cmd legge la riga intera prima di eseguirla, quindi `depth` non dipende da `cut`.
+const shimCommands = (line: string, depth: number, labels: ReadonlySet<string>, cut = true): { commands: ShimCommand[]; depth: number; rem: boolean } => {
+	const plain = plainShimLine(line), commands: ShimCommand[] = [], separators = /&&|\|\||[&|)]/g;
+	let position = 0, separator = '', conditional = depth > 0, stopped = false;
+	for (; ;) {
+		let offset = position;
+		for (let previous = -1; previous !== offset;) {
+			previous = offset;
+			const rest = plain.slice(offset);
+			const prefix = rest.match(/^[\s@]+/)?.[0] ?? rest.match(IF_PREFIX)?.[0] ?? rest.match(FOR_PREFIX)?.[0] ?? rest.match(/^else\b\s*/i)?.[0];
+			if (prefix) { offset += prefix.length; if (/^(?:if|for)/i.test(prefix)) conditional = true; }
+		}
+		if (plain[offset] === '(') { depth++; conditional = true; separator = '('; position = offset + 1; continue; }
+		separators.lastIndex = offset;
+		let match: RegExpExecArray | null;
+		while ((match = separators.exec(plain)) && match[0] === ')' && depth === 0) { /* Fuori da un blocco ) è un carattere. */ }
+		const command = line.slice(offset, match ? match.index : plain.length).trim();
+		if (/^rem\b/i.test(command)) return { commands, depth, rem: true };
+		if (command.startsWith(':')) return { commands, depth, rem: false };
+		if (/^for\b/i.test(command)) conditional = true;
+		if (command && !stopped) commands.push({ command, separator, conditional });
+		const target = command.match(/^goto\s+:?([^\s:&|()<>^"]+)/i)?.[1]?.toLowerCase();
+		const leaves = /^exit\b/i.test(command) || /^goto\s+:eof(?:\s|$)/i.test(command) || (!!target && labels.has(target));
+		if (cut && leaves && !conditional && (separator === '' || separator === '&')) stopped = true;
+		if (!match) return { commands, depth, rem: false };
+		separator = match[0];
+		if (separator === ')') { depth--; conditional = true; }
+		position = match.index + separator.length;
+	}
+};
+// Salti di una riga: un GOTO (etichetta con o senza «:») o un CALL :etichetta solo dove sono un comando; non dentro un
+// echo né fra virgolette. Un CALL senza «:» avvia un altro programma, non un'etichetta; GOTO :EOF va alla fine dello shim.
+const jumpsOf = (commands: ShimCommand[]) => commands.flatMap(({ command }) => {
+	const target = /^goto\s+:eof(?:\s|$)/i.test(command) ? undefined : command.match(/^(?:goto\s+:?|call\s+:)([^\s:&|()<>^"]+)/i)?.[1];
 	return target ? [target.toLowerCase()] : [];
 });
-const shimLines = (shim: string): ShimLine[] => {
+// Una riga che chiude il flusso: un EXIT o un GOTO a inizio riga o dopo un «&» semplice (che li esegue comunque), non
+// dopo && o || (condizionali) e non dentro un IF, un FOR o un blocco. Vale anche per un GOTO verso un'etichetta che non
+// c'è: dopo quella riga lo shim finisce.
+const endsFlow = (commands: ShimCommand[]) => commands.some(({ command, separator, conditional }) =>
+	!conditional && (separator === '' || separator === '&') && /^(?:exit|goto)\b/i.test(command));
+// Limiti di uno shim che si legge: gli shim veri sono di poche centinaia di byte, con due etichette e nessuna riga
+// continuata. Oltre i limiti lo shim si rifiuta, così un file anomalo nel PATH non blocca a lungo il processo principale
+// (ogni riga continuata si rilegge per intero, e ogni etichetta raggiunta con un salto all'indietro rilegge lo shim).
+const MAX_SHIM_BYTES = 64 * 1024, MAX_SHIM_CONTINUED = 64, MAX_SHIM_LABELS = 64;
+const NO_LABELS: ReadonlySet<string> = new Set();
+// Le righe logiche dello shim: ogni riga con il seguito delle righe continuate con ^ (vedi sopra), dalla riga `start`
+// per `count` righe. Il REM che ferma la continuazione si cerca con la profondità dei blocchi all'inizio della riga
+// («) ELSE REM nota ^» dentro un blocco è un REM, che non continua). undefined se una riga continua oltre il limite.
+const logicalShimLines = (lines: string[]) => {
+	const result: { start: number; count: number; text: string }[] = [];
+	let depth = 0;
+	for (let start = 0; start < lines.length;) {
+		let text = lines[start], count = 1;
+		while (start + count < lines.length && endsWithCaret(text) && !shimCommands(text, depth, NO_LABELS, false).rem) {
+			if (count >= MAX_SHIM_CONTINUED) return undefined;
+			text += lines[start + count++];
+		}
+		result.push({ start, count, text });
+		depth = shimCommands(text, depth, NO_LABELS, false).depth;
+		start += count;
+	}
+	return result;
+};
+const shimLines = (shim: string): ShimLine[] | undefined => {
 	const lines = shim.split(/\r?\n/);
+	const logical = logicalShimLines(lines);
+	if (!logical) return undefined;
+	// Le etichette dello shim: all'inizio di una riga logica.
+	const labels = new Set(logical.flatMap(({ text }) => text.match(SHIM_LABEL)?.[1]?.toLowerCase() ?? []));
+	if (labels.size > MAX_SHIM_LABELS) return undefined;
 	let targets = new Set<string>();
 	for (; ;) {
 		const result: ShimLine[] = [];
 		const jumps = new Set<string>();
-		let depth = 0, continued = false, reachable = true;
-		for (const line of lines) {
-			const afterContinuation = continued;
-			const label = afterContinuation ? undefined : line.match(/^\s*:([^\s:&|()<>^"]+)/)?.[1];
+		let depth = 0, reachable = true;
+		for (const { start, count, text } of logical) {
+			const label = text.match(SHIM_LABEL)?.[1];
 			if (label) reachable ||= targets.has(label.toLowerCase());
-			const top = depth === 0 && !afterContinuation;
-			const comment = /^\s*(?:@?rem\b|::)/i.test(line);
-			result.push({ line, reachable, top, comment });
-			// Parentesi e continuazioni contano solo fuori dalle virgolette. Un numero dispari di ^ in fondo continua la riga
-			// (anche in un commento: per prudenza si rifiuta la riga dopo); «^^» e «^(» sono caratteri letterali.
-			const unquoted = line.replace(/"[^"]*"?/g, '');
-			continued = /(?:^|[^^])(?:\^\^)*\^\s*$/.test(unquoted);
-			if (comment) continue;
-			if (reachable) for (const jump of jumpsOf(line)) jumps.add(jump);
-			if (top && /^\s*@?(?:exit|goto)\b/i.test(line)) reachable = false;
-			const bare = unquoted.replace(/\^./g, '');
-			depth = Math.max(0, depth + (bare.match(/\(/g)?.length ?? 0) - (bare.match(/\)/g)?.length ?? 0));
+			const top = depth === 0;
+			const parsed = shimCommands(text, depth, labels);
+			result.push({ line: lines[start], reachable, top, commands: parsed.commands });
+			for (let next = 1; next < count; next++) result.push({ line: lines[start + next], reachable, top: false, commands: [] });
+			if (reachable) for (const jump of jumpsOf(parsed.commands)) jumps.add(jump);
+			if (top && endsFlow(parsed.commands)) reachable = false;
+			depth = parsed.depth;
 		}
 		if (jumps.size === targets.size) return result;
 		targets = jumps;
@@ -172,74 +300,151 @@ const shimLines = (shim: string): ShimLine[] => {
 // una riga che continua con ^. Con più righe di avvio valide lo shim è ambiguo (rami diversi, GOTO) e si rifiuta.
 const nativeLaunch = (lines: ShimLine[]): string | undefined => {
 	const found = lines.flatMap(({ line, reachable, top }) => {
-		const launch = reachable && top ? line.match(/^\s*(["'])%(?:dp0|~dp0)%?[/\\]([^"'\r\n]+\.exe)\1[ \t]+%\*\s*$/i)?.[2] : undefined;
+		const launch = reachable && top ? line.match(/^\s*(["'])%(?:dp0|~dp0)%?[/\\]+([^"'\r\n]+\.exe)\1[ \t]+%\*\s*$/i)?.[2] : undefined;
 		return launch ? [launch] : [];
 	});
 	return found.length === 1 ? found[0] : undefined;
 };
 
+// Comando che avvia uno script JavaScript con Node (vedi resolveCliCommand): Node, opzioni facoltative, script, %*.
+const JS_LAUNCH = /^(["']?)(%_prog%|%(?:dp0|~dp0)%?[/\\]+node\.exe|node(?:\.exe)?)\1((?:\s+-[^\s"'%]+)*)\s+(["'])%(?:dp0|~dp0)%?[/\\]+([^"'\r\n]+\.(?:js|cjs|mjs))\4\s+%\*$/i;
+// Il node.exe accanto allo shim, come lo scrive lo shim npm.
+const LOCAL_NODE = /^%(?:dp0|~dp0)%?[/\\]+node\.exe$/i;
+// Un comando che può avviare Node in qualunque forma: «node», «node.exe» o «%_prog%» come parola, anche in un percorso
+// («"%dp0%\node.exe"»), dopo una redirezione («2>nul node ...»), un CALL («call node ...») o un altro programma («start
+// node ...»). Non conta in un ECHO, in un TITLE o in un SET (quelli che assegnano «_prog» si controllano a parte), né
+// come pezzo di un nome («node_modules», «%dp0%\node\bin»).
+const NODE_WORD = /(?:^|[\s"'=\\/(@&|<>,;])(?:%_prog%|node(?:\.exe)?)(?=$|[\s"'<>&|(),;=])/i;
+const nodeCommand = (command: string) => !/^(?:echo|title|set)(?:[\s.:]|$)/i.test(command) && NODE_WORD.test(command);
+// Le opzioni di Node che uno shim può passare: solo quelle che non caricano né eseguono altro codice prima dello script
+// (non --require, --import, --loader, --eval, --env-file, --inspect...), che porterebbero fuori dal pacchetto controllato.
+const SAFE_NODE_FLAG = /^--(?:no-warnings|no-deprecation|enable-source-maps|trace-warnings|trace-deprecation|throw-deprecation|expose-gc|(?:max-old-space-size|max-semi-space-size|stack-size)=\d+|disable-warning=[A-Za-z0-9_-]+|title=[A-Za-z0-9._-]+|unhandled-rejections=(?:strict|warn|none|throw|warn-with-error-code))$/;
+// Cartella del pacchetto di uno script: in node_modules (lo script sotto `root\node_modules`, o `root` è quel node_modules
+// per uno shim in node_modules\.bin) è la cartella del pacchetto, anche @scope\nome; altrimenti è `root`. `inside` è il
+// percorso dello script relativo a `root`.
+const scriptPackage = (root: string, inside: string) => {
+	const parts = inside.split(/[\\/]+/);
+	const inModules = parts[0].toLowerCase() === 'node_modules';
+	if (!inModules && basename(root).toLowerCase() !== 'node_modules') return root;
+	const base = inModules ? join(root, parts.shift()!) : root;
+	const size = parts[0]?.startsWith('@') ? 2 : 1;
+	return parts.length > size ? join(base, ...parts.slice(0, size)) : root;
+};
+// `file` sta dentro `dir` confrontando i percorsi veri (realpath).
+const insideReal = async (dir: string, file: string) => {
+	try {
+		const [realDir, realFile] = await Promise.all([realpath(dir), realpath(file)]);
+		const inside = relative(realDir, realFile);
+		return !!inside && !/^\.\.(?:[\\/]|$)/.test(inside) && !isAbsolute(inside);
+	} catch { return false; }
+};
 const isFile = (path: string) => stat(path).then(info => info.isFile(), () => false);
+// Un file non vuoto: un eseguibile di 0 byte (aggiornamento interrotto) non parte e non deve nascondere un'altra copia.
+const nonEmptyFile = (path: string) => stat(path).then(info => info.isFile() && info.size > 0, () => false);
 // Un eseguibile del pacchetto: deve stare sotto `root`, confrontando i percorsi veri (realpath), così né un percorso che
 // risale oltre ("..\..\Windows\...") né una giunzione o un collegamento verso l'esterno passano. Anche il percorso vero
-// deve essere un file .exe: non una cartella con quel nome (installazione a metà) né un collegamento verso un batch.
-// Con `nonEmpty` anche un file vuoto non vale (per il node.exe accanto allo shim, che ha un ripiego).
-const packagedExe = async (root: string, binary: string, nonEmpty = false): Promise<boolean> => {
+// deve essere un file .exe non vuoto: non una cartella con quel nome (installazione a metà) né un collegamento verso un batch.
+const packagedExe = async (root: string, binary: string): Promise<boolean> => {
 	try {
 		const [realRoot, realBinary] = await Promise.all([realpath(root), realpath(binary)]);
 		const inside = relative(realRoot, realBinary);
 		if (!inside || /^\.\.(?:[\\/]|$)/.test(inside) || isAbsolute(inside) || !/\.exe$/i.test(realBinary)) return false;
-		const info = await stat(realBinary);
-		return info.isFile() && (!nonEmpty || info.size > 0);
+		return await nonEmptyFile(realBinary);
 	} catch { return false; }
+};
+
+// Il comando da avviare per un risultato della ricerca, o undefined se non va bene.
+const cliCommandAt = async (path: string): Promise<{ command: string; args: string[] } | undefined> => {
+	await access(path);
+	if (/\.(cmd|bat)$/i.test(path)) {
+		// Uno shim troppo grande o con righe continuate o etichette oltre i limiti (vedi MAX_SHIM_BYTES) si rifiuta.
+		if ((await stat(path)).size > MAX_SHIM_BYTES) return undefined;
+		const lines = shimLines(await readFile(path, 'utf8'));
+		if (!lines) return undefined;
+		// Il pacchetto dello shim: la sua cartella (npm globale) oppure, per uno shim in node_modules\.bin, quel node_modules.
+		const shimDir = dirname(path);
+		const root = basename(shimDir).toLowerCase() === '.bin' && basename(dirname(shimDir)).toLowerCase() === 'node_modules' ? dirname(shimDir) : shimDir;
+		// Lo script è quello del comando che lo avvia con Node: «"%_prog%"», il node.exe accanto allo shim o «node», poi
+		// eventuali opzioni di Node, il percorso dello script e %*, come comando che cmd esegue in una riga raggiungibile (lo
+		// shim npm lo fa anche dentro IF ... ( ... ) o dopo «endLocal & ... &»), non in un commento, in un echo o nel seguito
+		// di una riga continuata.
+		const commands = lines.filter(({ reachable }) => reachable).flatMap(({ commands }) => commands.map(({ command }) => command));
+		// Ogni comando che può avviare Node deve essere un avvio riconosciuto (sotto): uno con una forma diversa (un'opzione
+		// con il valore a parte, «node -v», «call node ...», una redirezione davanti, un altro programma prima dello script)
+		// rende lo shim inaccettabile, invece di sparire e lasciare spazio a un altro avvio.
+		const nodeCommands = commands.filter(nodeCommand);
+		const launches = nodeCommands.flatMap(command => {
+			const match = command.match(JS_LAUNCH);
+			return match ? [{ launcher: match[2], flags: match[3].trim().split(/\s+/).filter(Boolean), script: resolve(shimDir, match[5]) }] : [];
+		});
+		// «%_prog%» vale solo se ogni comando che lo assegna (anche con opzioni, con una redirezione davanti o dietro, con un
+		// CALL) è per intero «SET "_prog=…"» o «SET _prog=…» con Node: node, node.exe o il node.exe accanto allo shim.
+		const progs = commands.filter(command => /(?:^|[^a-z0-9_])_prog\s*=/i.test(command))
+			.map(command => command.match(/^set\s+(?:"_prog=([^"]*)"|_prog=([^\s"&|<>()^]*))$/i)).map(match => match ? match[1] ?? match[2] : undefined);
+		const progIsNode = progs.length > 0 && progs.every(prog => prog !== undefined && (/^node(?:\.exe)?$/i.test(prog) || LOCAL_NODE.test(prog)));
+		// Due comandi con script od opzioni diversi rendono lo shim ambiguo, e così un'opzione di Node che carica altro codice
+		// o un «%_prog%» che non è Node («SET "_prog=bun"»): lo shim si rifiuta, senza ripiegare su un eseguibile nativo.
+		if (launches.length < nodeCommands.length || new Set(launches.map(({ flags, script }) => [...flags, script.toLowerCase()].join('\n'))).size > 1
+			|| launches.some(({ launcher, flags }) => flags.some(flag => !SAFE_NODE_FLAG.test(flag)) || (launcher.toLowerCase() === '%_prog%' && !progIsNode))) return undefined;
+		const launch = launches[0];
+		const script = launch?.script;
+		if (launch && script) {
+			// Lo script sta nel pacchetto: il percorso scritto non risale oltre («..\..\altro.js») e il percorso vero sta in
+			// quello vero del suo pacchetto. Un pacchetto installato con «npm link» è una giunzione verso la cartella di
+			// sviluppo e continua a partire; un collegamento dentro il pacchetto che punta fuori no. Uno script fuori dal
+			// pacchetto rende lo shim inaccettabile; solo uno script che manca (o non è un file) lascia il posto
+			// all'eseguibile nativo (sotto).
+			const inside = relative(root, script);
+			if (!inside || /^\.\.(?:[\\/]|$)/.test(inside) || isAbsolute(inside)) return undefined;
+			if (await isFile(script)) {
+				if (!(await insideReal(scriptPackage(root, inside), script))) return undefined;
+				// Come lo shim npm («IF EXIST "%dp0%\node.exe"»), prima il node.exe accanto allo shim, ma solo se un comando di
+				// avvio lo usa (direttamente o con «SET "_prog=%dp0%\node.exe"») e con gli stessi controlli dell'eseguibile
+				// nativo (sotto). Poi il primo node di sistema che sia un file non vuoto, ma non quel node.exe se i controlli lo
+				// hanno scartato (la cartella dello shim npm globale è nel PATH), e solo in mancanza il runtime dell'app
+				// (Electron), che può essere più vecchio di quello richiesto dalla CLI (per esempio kimi usa API di Node recenti).
+				const localNode = join(shimDir, 'node.exe');
+				const wantsLocalNode = launches.some(({ launcher }) => LOCAL_NODE.test(launcher) || (launcher.toLowerCase() === '%_prog%' && progs.some(prog => prog !== undefined && LOCAL_NODE.test(prog))));
+				const localValid = process.platform === 'win32' && await packagedExe(shimDir, localNode);
+				let node = wantsLocalNode && localValid ? localNode : undefined;
+				for (const candidate of node ? [] : await where('node')) {
+					if (process.platform === 'win32' && !/\.exe$/i.test(candidate)) continue;
+					if (!localValid && resolve(candidate).toLowerCase() === localNode.toLowerCase()) continue;
+					if (await nonEmptyFile(candidate)) { node = candidate; break; }
+				}
+				return { command: node ?? process.execPath, args: [...launch.flags, script] };
+			}
+		}
+		// Shim npm che avvia un eseguibile nativo del pacchetto (per esempio altra 2.x: "%dp0%\...\altra.exe" %*):
+		// si avvia direttamente l'.exe. Vale anche per uno shim che ha pure una riga JavaScript, se lo script manca o
+		// sta su una riga che non si raggiunge.
+		const native = nativeLaunch(lines);
+		if (!native || process.platform !== 'win32') return undefined;
+		const binary = resolve(shimDir, native);
+		// L'eseguibile deve stare nel pacchetto. Si confrontano i percorsi veri (realpath), così né un percorso che
+		// risale oltre ("..\..\Windows\...") né una giunzione verso l'esterno passano.
+		return await packagedExe(root, binary) ? { command: binary, args: [] } : undefined;
+	}
+	if (process.platform === 'win32' && !/\.exe$/i.test(path)) return undefined;
+	return await nonEmptyFile(path) ? { command: path, args: [] } : undefined;
 };
 
 // Nessuna shell: gli shim npm .cmd sono risolti al loro entry point JavaScript.
 // Gli altri batch vengono rifiutati: cmd.exe non preserva in sicurezza prompt arbitrari.
 export const resolveCliCommand = async (command: string): Promise<{ command: string; args: string[] }> => {
-	const paths = isAbsolute(command) ? [command] : await where(command);
-	for (const path of paths) {
-		try {
-			await access(path);
-			if (/\.(cmd|bat)$/i.test(path)) {
-				const shim = await readFile(path, 'utf8');
-				const lines = shimLines(shim);
-				// Il pacchetto dello shim: la sua cartella (npm globale) oppure, per uno shim in node_modules\.bin, quel node_modules.
-				const shimDir = dirname(path);
-				const root = basename(shimDir).toLowerCase() === '.bin' && basename(dirname(shimDir)).toLowerCase() === 'node_modules' ? dirname(shimDir) : shimDir;
-				// Lo script è quello della prima riga raggiungibile che lo avvia: il percorso seguito da %* (lo shim npm lo fa anche
-				// dentro IF ... ( ... ) o dopo «endLocal & ... &»), non in un commento né in un echo.
-				const commands = lines.filter(({ reachable, comment }) => reachable && !comment);
-				const entry = commands.map(({ line }) => /^\s*@?echo\b/i.test(line) ? undefined : line.match(/(["'])%(?:dp0|~dp0)%?[/\\]([^"'\r\n]+\.(?:js|cjs|mjs))\1\s+%\*/i)?.[2]).find(Boolean);
-				const script = entry && commands.some(({ line }) => /node(?:\.exe)?/i.test(line)) ? resolve(shimDir, entry) : undefined;
-				// Anche lo script sta nel pacchetto, ma qui il confronto è sul percorso scritto e non su quello vero: un
-				// pacchetto installato con «npm link» è una giunzione verso la cartella di sviluppo e deve continuare a partire.
-				// Un percorso che risale oltre («..\..\altro.js») invece non vale.
-				const inside = script && relative(root, script);
-				if (script && inside && !/^\.\.(?:[\\/]|$)/.test(inside) && !isAbsolute(inside) && await isFile(script)) {
-					// Come lo shim npm («IF EXIST "%dp0%\node.exe"»), prima il node.exe accanto allo shim, ma solo se lo shim lo
-					// prevede e con gli stessi controlli dell'eseguibile nativo (sotto). Poi il node di sistema e solo in mancanza
-					// il runtime dell'app (Electron), che può essere più vecchio di quello richiesto dalla CLI (per esempio kimi
-					// usa API di Node recenti).
-					const localNode = join(shimDir, 'node.exe');
-					const wantsLocalNode = commands.some(({ line }) => /%(?:dp0|~dp0)%?[/\\]node\.exe/i.test(line));
-					const node = process.platform === 'win32' && wantsLocalNode && await packagedExe(shimDir, localNode, true) ? localNode
-						: (await where('node')).find(candidate => process.platform !== 'win32' || /\.exe$/i.test(candidate));
-					return { command: node ?? process.execPath, args: [script] };
-				}
-				// Shim npm che avvia un eseguibile nativo del pacchetto (per esempio altra 2.x: "%dp0%\...\altra.exe" %*):
-				// si avvia direttamente l'.exe. Vale anche per uno shim che ha pure una riga JavaScript, se lo script manca o
-				// sta su una riga che non si raggiunge.
-				const native = nativeLaunch(lines);
-				if (!native || process.platform !== 'win32') continue;
-				const binary = resolve(shimDir, native);
-				// L'eseguibile deve stare nel pacchetto. Si confrontano i percorsi veri (realpath), così né un percorso che
-				// risale oltre ("..\..\Windows\...") né una giunzione verso l'esterno passano.
-				if (!(await packagedExe(root, binary))) continue;
-				return { command: binary, args: [] };
-			}
-			if (process.platform === 'win32' && !/\.exe$/i.test(path)) continue;
-			return { command: path, args: [] };
-		} catch { /* Prova il prossimo risultato di where. */ }
+	// Prima i risultati del PATH; le cartelle di installazione note si leggono solo se nessuno di quelli va bene.
+	const sources = isAbsolute(command) ? [async () => [command]] : [() => where(command), () => knownCliPaths(command)];
+	const tried = new Set<string>();
+	for (const source of sources) {
+		for (const path of await source()) {
+			const key = process.platform === 'win32' ? resolve(path).toLowerCase() : resolve(path);
+			if (tried.has(key)) continue;
+			tried.add(key);
+			try {
+				const found = await cliCommandAt(path);
+				if (found) return found;
+			} catch { /* Prova il prossimo risultato. */ }
+		}
 	}
 	throw new Error(t("CLI not found or unsupported command. Specify an executable or npm shim."));
 };
@@ -312,7 +517,7 @@ const jsonFailure = (stdout: string | any[]): { message: string; failedMessage: 
 		// Prima si tolgono le sequenze ANSI, come per stderr: un colore dentro il nome della chiave ne impedirebbe
 		// l'oscuramento, e un campo fatto solo di colori non deve nascondere la causa scritta in un altro campo.
 		const found = [event.message, event.error?.message, event.error?.data?.message, typeof event.error === 'string' ? event.error : undefined]
-			.map(candidate => typeof candidate === 'string' ? stripAnsi(candidate).trim() : '').find(Boolean);
+			.map(eventText).find(Boolean);
 		// Si oscura il messaggio intero prima di prenderne la prima riga: un valore su più righe sparisce tutto.
 		const first = found ? redactSecrets(found).split(/\r?\n/)[0] : '';
 		// Un turno fallito senza messaggio cancella quello di un turno precedente: la causa attuale va cercata altrove.
@@ -371,6 +576,14 @@ const redactCredentials = (text: string, prefix: RegExp) => {
 	return result + text.slice(from);
 };
 const redactAll = (text: string) => redactCredentials(redactCredentials(text
+	// Credenziali dentro un URL (https://utente:password@proxy:8080, https://token@host, https://:chiave@host, anche con le
+	// barre in escape del JSON una o più volte, https:\/\/... o https:\\/\\/...): tutta la parte prima di @ diventa
+	// [oscurato] e resta lo schema. Il nome utente da solo (ssh://git@host) si oscura lo stesso: meglio un nome nascosto che
+	// un token in chiaro. Come per new URL vale l'ultimo @ dell'autorità: una password con un @ non codificato
+	// («https://utente:pa@ss@proxy») o un nome utente che è un indirizzo email si oscurano per intero. La ricerca resta
+	// lineare senza limiti di lunghezza: la parte prima di @ non comprende «/», quindi non arriva mai allo schema dopo. Una
+	// «/» non codificata chiude l'autorità di un URL, quindi una password che la contiene non è più una credenziale dell'URL.
+	.replace(/\b([a-z][a-z0-9+.-]{0,30}:(?:\\*\/){2})[^\s/?#"'<>]+@/gi, (_match, scheme: string) => `${scheme}${t('[redacted]')}@`)
 	.replace(SECRET_VALUE, (_match, prefix: string, escaped?: string, closed?: string, openQuote?: string) => escaped
 		? `${prefix}\\${escaped}${t('[redacted]')}\\${escaped}`
 		: closed ? `${prefix}${closed}${t('[redacted]')}${closed}` : `${prefix}${openQuote ?? ''}${t('[redacted]')}`)
@@ -391,7 +604,8 @@ const redactSecrets = (text: string) => { try { return redactAll(text); } catch 
 export const describeCliFailure = (agent: string, stderr: string, stdout = '', json = jsonFailure(stdout)): string => {
 	const generic = t("CLI {0} exited with an error. Check login and model in your terminal.", agent);
 	// Si oscura il testo intero prima di dividerlo in righe: un valore tra virgolette su più righe sparisce tutto.
-	const plain = (text: string) => redactSecrets(stripAnsi(text)).split(/\r?\n/).map(line => line.trim()).filter(Boolean);
+	// Senza ANSI, anche una sequenza rimasta a metà in fondo al testo o a una riga (i suoi parametri non restano nella causa).
+	const plain = (text: string) => redactSecrets(stripAnsi(text.replace(ANSI_TAIL, ''))).split(/\r?\n/).map(line => line.trim()).filter(Boolean);
 	// Le righe di stack («at funzione (file:riga)») non sono la causa anche se contengono «Error».
 	const useful = (l: string) => !/^at\s/.test(l) && /error|quota|login|logged|auth|api key|unauthori[sz]ed|not found|invalid|limit/i.test(l);
 	// L'ultima riga di stdout si calcola solo se serve: oscurare e dividere una risposta lunga ha un costo.
@@ -463,7 +677,7 @@ export async function runCliAgent({ agent, model, prompt, cwd: workspaceFolder, 
 			const text = () => stripAnsi(stdout.replace(ANSI_TAIL, ''));
 			const structured = agent === 'codex' || agent === 'opencode' || agent === 'kimi' || agent === 'agy';
 			let stopError: Error | undefined;
-			let shownTimer: ReturnType<typeof setTimeout> | undefined, shownAt = 0, shown = '';
+			let shownTimer: ReturnType<typeof setTimeout> | undefined, shownAt = -Infinity, shown = '';
 			const show = (update: string) => { if (update !== shown) { shown = update; onText(update); } };
 			// Ogni aggiornamento di una CLI a testo è già oscurato: allo Stop la chat salva l'ultimo ricevuto (quelli dopo si
 			// perdono). Durante lo streaming manca l'ultima parola, che può essere un token o il nome di una chiave spezzati
@@ -486,9 +700,9 @@ export async function runCliAgent({ agent, model, prompt, cwd: workspaceFolder, 
 			const showPartial = () => {
 				shownTimer = undefined;
 				if (finished || stopError) return;
-				shownAt = Date.now();
+				shownAt = performance.now();
 				show(partial());
-				shownCost = Date.now() - shownAt;
+				shownCost = performance.now() - shownAt;
 			};
 			const finish = (error?: Error, answer?: string) => {
 				if (finished) return;
@@ -498,14 +712,15 @@ export async function runCliAgent({ agent, model, prompt, cwd: workspaceFolder, 
 				signal?.removeEventListener('abort', abort);
 				if (error) reject(error); else resolveAnswer(answer!);
 			};
-			const stop = (error: Error) => {
+			const stop = (error: Error, userStop = false) => {
 				if (finished || stopError) return;
 				stopError = error;
 				// Timeout e risposta troppo grande: resta in chat il testo arrivato fin qui, oscurato e ancora senza l'ultima
 				// parola (la CLI si ferma: un token a metà, troppo corto per riconoscerlo, non si completerebbe più). Con lo Stop
-				// dell'utente la chat ha già salvato l'ultimo aggiornamento e questo si perde.
+				// dell'utente la chat ha già salvato l'ultimo aggiornamento: un aggiornamento nuovo si perderebbe, quindi non si
+				// ripulisce il testo e la CLI si ferma subito.
 				clearTimeout(shownTimer);
-				if (!structured && stdout) show(partial());
+				if (!structured && stdout && !userStop) show(partial());
 				if (!child.pid) { finish(error); return; }
 				if (process.platform === 'win32') {
 					execFile('taskkill.exe', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true, timeout: 5000 }, killError => {
@@ -516,7 +731,7 @@ export async function runCliAgent({ agent, model, prompt, cwd: workspaceFolder, 
 					});
 				} else { try { process.kill(-child.pid, 'SIGKILL'); } catch { child.kill('SIGKILL'); } }
 			};
-			const abort = () => stop(aborted());
+			const abort = () => stop(aborted(), true);
 			const timer = setTimeout(() => stop(new Error(t("CLI timeout exceeded."))), timeoutMs);
 			signal?.addEventListener('abort', abort, { once: true });
 			child.stdout!.setEncoding('utf8');
@@ -526,7 +741,7 @@ export async function runCliAgent({ agent, model, prompt, cwd: workspaceFolder, 
 				if (outputLength > 16 * 1024 * 1024) { stop(new Error(t("CLI response too large."))); return; }
 				stdout += chunk;
 				// Le CLI JSON mostrano solo il risultato finale: i passi intermedi possono contenere tool.
-				if (!structured && !shownTimer) shownTimer = setTimeout(showPartial, Math.max(0, shownAt + Math.max(stdout.length > 256 * 1024 ? 500 : 100, 5 * shownCost) - Date.now()));
+				if (!structured && !shownTimer) shownTimer = setTimeout(showPartial, Math.max(0, shownAt + Math.max(stdout.length > 256 * 1024 ? 500 : 100, 5 * shownCost) - performance.now()));
 			});
 			// stderr serve solo a spiegare l'errore (quota, login, modello) e si oscura per intero prima dell'uso: un taglio
 			// potrebbe lasciare un pezzo di valore senza il nome della chiave che lo fa oscurare. Oltre 1 MiB non si conserva
@@ -550,8 +765,8 @@ export async function runCliAgent({ agent, model, prompt, cwd: workspaceFolder, 
 				}
 				// Gli eventi JSON si leggono una volta sola, per la risposta e per gli errori.
 				const list = structured ? events(stdout) : undefined;
-				// Anche il testo estratto dagli eventi JSON si pulisce dall'ANSI: un \u001b nel JSON è un ESC vero in chat.
-				const answer = list ? stripAnsi(CLI_AGENTS[agent].parseOutput(stdout, list)).trim() : text().trim();
+				// Il testo estratto dagli eventi JSON è già senza ANSI (eventText): un \u001b nel JSON è un ESC vero in chat.
+				const answer = list ? CLI_AGENTS[agent].parseOutput(stdout, list) : text().trim();
 				const failure = list ? jsonFailure(list) : NO_JSON_FAILURE;
 				// Un turno fallito (turn.failed) è un errore anche con codice 0 e una risposta parziale.
 				if (failure.failed || (!answer && failure.message)) { finish(new Error(describeCliFailure(agent, stderrAll, stdout, failure))); return; }

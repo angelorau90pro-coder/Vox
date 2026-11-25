@@ -193,15 +193,21 @@ test('Windows: risolve shim npm e rifiuta batch generici', { skip: process.platf
 			await writeFile(join(temp, 'altro.cmd'), `@ECHO off\r\n"node.exe" "%dp0%\\..\\${basename(fuoriJs)}" %*\r\n`, 'utf8');
 			await assert.rejects(resolveCliCommand(join(temp, 'altro.cmd')), /non supportato/);
 		} finally { await rm(fuoriJs, { force: true }); }
-		// Un pacchetto installato con «npm link» è una giunzione verso la cartella di sviluppo: lo script lì continua a valere.
+		// Un pacchetto installato con «npm link» è una giunzione verso la cartella di sviluppo: lo script lì continua a valere,
+		// ma solo per un pacchetto in node_modules. Una giunzione in un'altra cartella dello shim che porta fuori no.
 		const sviluppo = await mkdtemp(join(folder, 'cli-link-sviluppo-'));
 		try {
 			await writeFile(join(sviluppo, 'cli.js'), '', 'utf8');
+			await mkdir(join(temp, 'node_modules'), { recursive: true });
+			await symlink(sviluppo, join(temp, 'node_modules', 'collegato'), 'junction');
+			await writeFile(join(temp, 'altro.cmd'), '@ECHO off\r\n"node.exe" "%dp0%\\node_modules\\collegato\\cli.js" %*\r\n', 'utf8');
+			assert.deepEqual(await resolveCliCommand(join(temp, 'altro.cmd')), { command: process.execPath, args: [join(temp, 'node_modules', 'collegato', 'cli.js')] });
 			await symlink(sviluppo, join(temp, 'collegato'), 'junction');
 			await writeFile(join(temp, 'altro.cmd'), '@ECHO off\r\n"node.exe" "%dp0%\\collegato\\cli.js" %*\r\n', 'utf8');
-			assert.deepEqual(await resolveCliCommand(join(temp, 'altro.cmd')), { command: process.execPath, args: [join(temp, 'collegato', 'cli.js')] });
+			await assert.rejects(resolveCliCommand(join(temp, 'altro.cmd')), /non supportato/);
 		} finally {
 			await rmdir(join(temp, 'collegato')).catch(() => {});
+			await rmdir(join(temp, 'node_modules', 'collegato')).catch(() => {});
 			await rm(sviluppo, { recursive: true, force: true });
 		}
 		// Un file vuoto, una cartella o una giunzione verso fuori che si chiamano node.exe non valgono: node di sistema.
@@ -225,7 +231,11 @@ test('Windows: risolve shim npm e rifiuta batch generici', { skip: process.platf
 		// Shim npm di un eseguibile nativo (altra 2.x): si avvia direttamente l'.exe del pacchetto.
 		const binary = join(temp, 'bin', 'nativa.exe');
 		await mkdir(dirname(binary), { recursive: true });
+		// Un eseguibile vuoto (aggiornamento interrotto) non vale.
 		await writeFile(binary, '', 'utf8');
+		await writeFile(shim, '@ECHO off\r\n"%dp0%\\bin\\nativa.exe" %*\r\n', 'utf8');
+		await assert.rejects(resolveCliCommand(shim), /non supportato/);
+		await writeFile(binary, 'MZ', 'utf8');
 		await writeFile(shim, '@ECHO off\r\nGOTO start\r\n:find_dp0\r\nSET dp0=%~dp0\r\nEXIT /b\r\n:start\r\nSETLOCAL\r\nCALL :find_dp0\r\n"%dp0%\\bin\\nativa.exe"   %*\r\n', 'utf8');
 		assert.deepEqual(await resolveCliCommand(shim), { command: binary, args: [] });
 		// Una cartella che si chiama come l'eseguibile (installazione a metà) non è un eseguibile.
@@ -253,7 +263,7 @@ test('Windows: risolve shim npm e rifiuta batch generici', { skip: process.platf
 		}
 		// Un eseguibile fuori dalla cartella dello shim si rifiuta, anche se esiste.
 		const fuori = join(dirname(temp), `${basename(temp)}-fuori.exe`);
-		await writeFile(fuori, '', 'utf8');
+		await writeFile(fuori, 'MZ', 'utf8');
 		try {
 			await writeFile(shim, `@ECHO off\r\n"%dp0%\\..\\${basename(fuori)}" %*\r\n`, 'utf8');
 			await assert.rejects(resolveCliCommand(shim), /non supportato/);
@@ -263,7 +273,7 @@ test('Windows: risolve shim npm e rifiuta batch generici', { skip: process.platf
 		const pacchetto = join(temp, 'node_modules', 'pacchetto', 'nativa.exe');
 		await mkdir(bin, { recursive: true });
 		await mkdir(dirname(pacchetto), { recursive: true });
-		await writeFile(pacchetto, '', 'utf8');
+		await writeFile(pacchetto, 'MZ', 'utf8');
 		const binShim = join(bin, 'nativa.cmd');
 		await writeFile(binShim, '@ECHO off\r\n"%dp0%\\..\\pacchetto\\nativa.exe" %*\r\n', 'utf8');
 		assert.deepEqual(await resolveCliCommand(binShim), { command: pacchetto, args: [] });
@@ -272,20 +282,20 @@ test('Windows: risolve shim npm e rifiuta batch generici', { skip: process.platf
 		// L'eccezione vale solo per node_modules\.bin: da tools\.bin non si risale a tools.
 		const toolsBin = join(temp, 'tools', '.bin');
 		await mkdir(toolsBin, { recursive: true });
-		await writeFile(join(temp, 'tools', 'nativa.exe'), '', 'utf8');
+		await writeFile(join(temp, 'tools', 'nativa.exe'), 'MZ', 'utf8');
 		const toolsShim = join(toolsBin, 'nativa.cmd');
 		await writeFile(toolsShim, '@ECHO off\r\n"%dp0%\\..\\nativa.exe" %*\r\n', 'utf8');
 		await assert.rejects(resolveCliCommand(toolsShim), /non supportato/);
 		// Una cartella interna il cui nome comincia con «..» non è una risalita.
 		const puntini = join(temp, '..pkg', 'nativa.exe');
 		await mkdir(dirname(puntini), { recursive: true });
-		await writeFile(puntini, '', 'utf8');
+		await writeFile(puntini, 'MZ', 'utf8');
 		await writeFile(shim, '@ECHO off\r\n"%dp0%\\..pkg\\nativa.exe" %*\r\n', 'utf8');
 		assert.deepEqual(await resolveCliCommand(shim), { command: puntini, args: [] });
 		// Una giunzione dentro la cartella dello shim che punta fuori si rifiuta: conta il percorso vero.
 		const esterna = await mkdtemp(join(folder, 'cli-esterna-'));
 		try {
-			await writeFile(join(esterna, 'nativa.exe'), '', 'utf8');
+			await writeFile(join(esterna, 'nativa.exe'), 'MZ', 'utf8');
 			await symlink(esterna, join(temp, 'giunzione'), 'junction');
 			await writeFile(shim, '@ECHO off\r\n"%dp0%\\giunzione\\nativa.exe" %*\r\n', 'utf8');
 			await assert.rejects(resolveCliCommand(shim), /non supportato/);
@@ -295,14 +305,16 @@ test('Windows: risolve shim npm e rifiuta batch generici', { skip: process.platf
 			await rm(esterna, { recursive: true, force: true });
 		}
 		// Una riga di avvio dentro un blocco tra parentesi o dopo una continuazione con ^ non è l'avvio.
-		// Anche con un numero dispari di ^ in fondo, dopo un commento che continua o con due righe di avvio (ambiguo).
+		// Anche con un numero dispari di ^ in fondo, dopo un «::» che continua (provato su cmd) o con due righe di avvio (ambiguo).
 		for (const body of ['IF 1==0 (\r\n"%dp0%\\bin\\nativa.exe" %*\r\n)', 'echo ^\r\n"%dp0%\\bin\\nativa.exe" %*', 'echo ^^^\r\n"%dp0%\\bin\\nativa.exe" %*',
-			'REM nota ^\r\n"%dp0%\\bin\\nativa.exe" %*', '"%dp0%\\bin\\nativa.exe" %*\r\n"%dp0%\\bin\\nativa.exe" %*']) {
+			':: nota ^\r\n"%dp0%\\bin\\nativa.exe" %*', '"%dp0%\\bin\\nativa.exe" %*\r\n"%dp0%\\bin\\nativa.exe" %*']) {
 			await writeFile(shim, `@ECHO off\r\n${body}\r\n`, 'utf8');
 			await assert.rejects(resolveCliCommand(shim), /non supportato/, body);
 		}
-		// «^^» in fondo e «^(» sono caratteri letterali: niente continuazione e nessun blocco aperto.
-		for (const body of ['echo ^^\r\n"%dp0%\\bin\\nativa.exe" %*', 'echo ^(\r\n"%dp0%\\bin\\nativa.exe" %*']) {
+		// «^^» in fondo e «^(» sono caratteri letterali: niente continuazione e nessun blocco aperto. Come in cmd, un ^ seguito
+		// da spazi non continua la riga, né un REM che finisce con ^ (anche dopo &).
+		for (const body of ['echo ^^\r\n"%dp0%\\bin\\nativa.exe" %*', 'echo ^(\r\n"%dp0%\\bin\\nativa.exe" %*', 'echo prima ^   \r\n"%dp0%\\bin\\nativa.exe" %*',
+			'REM nota ^\r\n"%dp0%\\bin\\nativa.exe" %*', 'echo x & rem nota ^\r\n"%dp0%\\bin\\nativa.exe" %*']) {
 			await writeFile(shim, `@ECHO off\r\n${body}\r\n`, 'utf8');
 			assert.deepEqual(await resolveCliCommand(shim), { command: binary, args: [] }, body);
 		}
@@ -347,6 +359,197 @@ test('Windows: risolve shim npm e rifiuta batch generici', { skip: process.platf
 		await rm(binary);
 		await assert.rejects(resolveCliCommand(shim), /non supportato/);
 	} finally { await rm(temp, { recursive: true, force: true }); }
+});
+
+test('Windows: una CLI fuori dal PATH si trova nella cartella del suo installer', { skip: process.platform !== 'win32' }, async () => {
+	const temp = await mkdtemp(join(folder, 'cli-installata-'));
+	const saved = { PATH: process.env.PATH, LOCALAPPDATA: process.env.LOCALAPPDATA, APPDATA: process.env.APPDATA };
+	try {
+		const devin = join(temp, 'devin', 'cli', 'bin', 'devin.exe');
+		await mkdir(dirname(devin), { recursive: true });
+		await writeFile(devin, 'MZ', 'utf8');
+		// codex: vale la versione più recente per nome, anche con numeri di più cifre; una più recente vuota (aggiornamento
+		// interrotto) si salta.
+		for (const [version, content] of [['0.9.0', 'MZ'], ['0.10.0', 'MZ'], ['0.11.0', '']]) {
+			const exe = join(temp, 'OpenAI', 'Codex', 'bin', version, 'codex.exe');
+			await mkdir(dirname(exe), { recursive: true });
+			await writeFile(exe, content, 'utf8');
+		}
+		// Nel PATH ci sono solo una cartella di prova e System32, dove sta where.exe (senza, la ricerca nel PATH non parte), e
+		// le cartelle dell'utente sono nella cartella di prova.
+		const cartellaPath = join(temp, 'path');
+		await mkdir(cartellaPath);
+		process.env.PATH = `${cartellaPath};${join(process.env.SystemRoot ?? 'C:\\Windows', 'System32')}`;
+		process.env.LOCALAPPDATA = temp;
+		process.env.APPDATA = join(temp, 'roaming');
+		assert.deepEqual(await resolveCliCommand('devin'), { command: devin, args: [] });
+		assert.deepEqual(await resolveCliCommand('codex'), { command: join(temp, 'OpenAI', 'Codex', 'bin', '0.10.0', 'codex.exe'), args: [] });
+		// Un eseguibile vuoto nel PATH non nasconde quello installato; uno valido nel PATH vale prima delle cartelle note.
+		await writeFile(join(cartellaPath, 'devin.exe'), '', 'utf8');
+		assert.deepEqual(await resolveCliCommand('devin'), { command: devin, args: [] });
+		await writeFile(join(cartellaPath, 'devin.exe'), 'MZ', 'utf8');
+		assert.deepEqual(await resolveCliCommand('devin'), { command: join(cartellaPath, 'devin.exe'), args: [] });
+		await rm(join(cartellaPath, 'devin.exe'));
+		// Il pacchetto WinGet di codex (nome con «*» sia nella cartella sia nel file) vale dopo la cartella di OpenAI.
+		const winget = join(temp, 'Microsoft', 'WinGet', 'Packages', 'OpenAI.Codex_Microsoft.Winget.Source_8wekyb3d8bbwe', 'codex-x86_64-pc-windows-msvc.exe');
+		await mkdir(dirname(winget), { recursive: true });
+		await writeFile(winget, 'MZ', 'utf8');
+		assert.deepEqual(await resolveCliCommand('codex'), { command: join(temp, 'OpenAI', 'Codex', 'bin', '0.10.0', 'codex.exe'), args: [] });
+		await rm(join(temp, 'OpenAI'), { recursive: true });
+		assert.deepEqual(await resolveCliCommand('codex'), { command: winget, args: [] });
+		// Un nome che non è una CLI nota non si cerca nelle cartelle; una cartella al posto dell'eseguibile non vale.
+		await assert.rejects(resolveCliCommand('sconosciuta'), /non trovata/);
+		await rm(devin);
+		await mkdir(devin);
+		await assert.rejects(resolveCliCommand('devin'), /non trovata/);
+	} finally {
+		// Una variabile che prima non c'era si toglie: assegnarle undefined la renderebbe la stringa «undefined».
+		for (const [key, value] of Object.entries(saved)) {
+			if (value === undefined) delete process.env[key];
+			else process.env[key] = value;
+		}
+		await rm(temp, { recursive: true, force: true });
+	}
+});
+
+test('Windows: dello shim conta solo il comando che cmd esegue davvero', { skip: process.platform !== 'win32' }, async () => {
+	const temp = await mkdtemp(join(folder, 'cli-comandi-'));
+	const path = process.env.PATH;
+	try {
+		const entry = join(temp, 'entry.js');
+		const shim = join(temp, 'fake.cmd');
+		const binary = join(temp, 'bin', 'nativa.exe');
+		await writeFile(entry, '', 'utf8');
+		await writeFile(join(temp, 'vecchio.js'), '', 'utf8');
+		await mkdir(dirname(binary), { recursive: true });
+		await writeFile(binary, 'MZ', 'utf8');
+		await mkdir(join(temp, 'node_modules', 'pkg'), { recursive: true });
+		await writeFile(join(temp, 'node_modules', 'pkg', 'entry.js'), '', 'utf8');
+		const resolveBody = async body => { await writeFile(shim, `@ECHO off\r\n${body}\r\n`, 'utf8'); return resolveCliCommand(shim); };
+		// Lo shim npm vero: l'ultima riga avvia lo script dopo «& goto #_undefined_# 2>NUL ||», con il node.exe accanto allo shim.
+		await writeFile(join(temp, 'node.exe'), 'MZ', 'utf8');
+		const npm = 'GOTO start\r\n:find_dp0\r\nSET dp0=%~dp0\r\nEXIT /b\r\n:start\r\nSETLOCAL\r\nCALL :find_dp0\r\n\r\nIF EXIST "%dp0%\\node.exe" (\r\n  SET "_prog=%dp0%\\node.exe"\r\n) ELSE (\r\n  SET "_prog=node"\r\n  SET PATHEXT=%PATHEXT:;.JS;=;%\r\n)\r\n\r\nendLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & "%_prog%"  "%dp0%\\entry.js" %*';
+		assert.deepEqual(await resolveBody(npm), { command: join(temp, 'node.exe'), args: [entry] });
+		// Il vecchio shim npm: lo stesso script due volte, con il node.exe accanto e con node.
+		assert.deepEqual(await resolveBody('@IF EXIST "%~dp0\\node.exe" (\r\n  "%~dp0\\node.exe"  "%~dp0\\entry.js" %*\r\n) ELSE (\r\n  @SETLOCAL\r\n  node  "%~dp0\\entry.js" %*\r\n)'), { command: join(temp, 'node.exe'), args: [entry] });
+		// Un node.exe accanto allo shim nominato solo da un echo, anche dopo un IF o un &, non è quello che parte.
+		for (const body of ['echo "%dp0%\\node.exe"\r\n"node.exe" "%dp0%\\entry.js" %*', 'IF 1==1 echo "%dp0%\\node.exe" & "node.exe" "%dp0%\\entry.js" %*'])
+			assert.deepEqual(await resolveBody(body), { command: process.execPath, args: [entry] }, body);
+		// Le opzioni di Node fra node e lo script restano; una doppia barra dopo %dp0% vale come una.
+		assert.deepEqual(await resolveBody('"node.exe" --no-warnings --max-old-space-size=4096 "%dp0%\\entry.js" %*'), { command: process.execPath, args: ['--no-warnings', '--max-old-space-size=4096', entry] });
+		assert.deepEqual(await resolveBody('"node.exe" "%dp0%\\\\entry.js" %*'), { command: process.execPath, args: [entry] });
+		// Gli script che cmd non avvia: dopo «& goto», citati da un echo dopo un IF, nel seguito di una riga continuata.
+		for (const body of ['echo via & goto :avvio\r\n"node.exe" "%dp0%\\vecchio.js" %*\r\n:avvio\r\n"node.exe" "%dp0%\\entry.js" %*',
+			'IF 1==0 echo "%dp0%\\vecchio.js" %*\r\n"node.exe" "%dp0%\\entry.js" %*', ':: nota ^\r\n"node.exe" "%dp0%\\vecchio.js" %*\r\n"node.exe" "%dp0%\\entry.js" %*',
+			'echo ciao ^\r\n"node.exe" "%dp0%\\vecchio.js" %*\r\n"node.exe" "%dp0%\\entry.js" %*'])
+			assert.deepEqual(await resolveBody(body), { command: process.execPath, args: [entry] }, body);
+		// Due script diversi raggiungibili rendono lo shim ambiguo; uno script avviato da un altro programma (anche con
+		// «node_modules» nel percorso) o solo stampato da un echo dopo un IF non è un avvio con Node.
+		// Come in cmd, un REM che finisce con ^ non continua la riga e il seguito di una riga continuata che comincia con « &» è
+		// un comando: lì due avvii diversi.
+		for (const body of ['"node.exe" "%dp0%\\vecchio.js" %*\r\n"node.exe" "%dp0%\\entry.js" %*', 'bun "%dp0%\\node_modules\\pkg\\entry.js" %*',
+			'IF 1==1 echo "%dp0%\\entry.js" %* & node -v', 'REM nota ^\r\n"node.exe" "%dp0%\\vecchio.js" %*\r\n"node.exe" "%dp0%\\entry.js" %*',
+			'echo ciao ^\r\n & "node.exe" "%dp0%\\vecchio.js" %*\r\n"node.exe" "%dp0%\\entry.js" %*'])
+			await assert.rejects(resolveBody(body), /non supportato/, body);
+		// Dopo un EXIT o un GOTO eseguiti comunque (a inizio riga o dopo un & semplice) l'avvio non si raggiunge, né con un salto
+		// stampato da echo («^&» è una & letterale) o scritto nel seguito di una riga continuata; dopo || o in un IF sì.
+		for (const body of ['echo stop & exit /b\r\n"%dp0%\\bin\\nativa.exe" %*', 'SET x=1 & EXIT /B\r\n"%dp0%\\bin\\nativa.exe" %*',
+			'echo ciao ^& GOTO avvio\r\nEXIT /B\r\n:avvio\r\n"%dp0%\\bin\\nativa.exe" %*', 'echo ciao ^\r\nGOTO avvio\r\nEXIT /B\r\n:avvio\r\n"%dp0%\\bin\\nativa.exe" %*'])
+			await assert.rejects(resolveBody(body), /non supportato/, body);
+		// Il corpo di un IF senza parentesi arriva a fine riga (provato su cmd: «IF 1==0 echo no & exit /b» non esce), e così
+		// dopo «IF ... (...) &». Un salto dopo «@» in un IF vale.
+		for (const body of ['echo prova || exit /b\r\n"%dp0%\\bin\\nativa.exe" %*', 'IF 1==0 echo no & exit /b\r\n"%dp0%\\bin\\nativa.exe" %*',
+			'IF 1==0 (echo no) & exit /b\r\n"%dp0%\\bin\\nativa.exe" %*', 'IF 1==1 @GOTO avvio\r\nEXIT /B\r\n:avvio\r\n"%dp0%\\bin\\nativa.exe" %*'])
+			assert.deepEqual(await resolveBody(body), { command: binary, args: [] }, body);
+		// Come cmd: dopo un EXIT o un GOTO verso un'etichetta che c'è il resto della riga non parte; un REM o un «::» in mezzo
+		// alla riga ne fanno commento il resto; in un echo le parentesi sono testo, e non aprono un blocco né un salto.
+		for (const body of ['GOTO fine & "node.exe" "%dp0%\\vecchio.js" %*\r\n:fine\r\n"node.exe" "%dp0%\\entry.js" %*',
+			'echo ok & REM nota & "node.exe" "%dp0%\\vecchio.js" %*\r\n"node.exe" "%dp0%\\entry.js" %*',
+			'echo ok & :: nota & "node.exe" "%dp0%\\vecchio.js" %*\r\n"node.exe" "%dp0%\\entry.js" %*',
+			'echo ("node.exe" "%dp0%\\vecchio.js" %*)\r\n"node.exe" "%dp0%\\entry.js" %*',
+			'echo (GOTO avvio)\r\n"node.exe" "%dp0%\\entry.js" %*\r\nEXIT /B\r\n:avvio\r\n"node.exe" "%dp0%\\vecchio.js" %*',
+			'echo (aperta\r\n"node.exe" "%dp0%\\entry.js" %*\r\nEXIT /B\r\n"node.exe" "%dp0%\\vecchio.js" %*'])
+			assert.deepEqual(await resolveBody(body), { command: process.execPath, args: [entry] }, body);
+		await assert.rejects(resolveBody('EXIT /B & "node.exe" "%dp0%\\entry.js" %*'), /non supportato/);
+		await assert.rejects(resolveBody('GOTO :EOF & "node.exe" "%dp0%\\entry.js" %*'), /non supportato/);
+		assert.deepEqual(await resolveBody('IF EXIST "%dp0%\\manca.js" (\r\n  echo no\r\n  EXIT /B) ELSE (echo si)\r\n"%dp0%\\bin\\nativa.exe" %*'), { command: binary, args: [] });
+		assert.deepEqual(await resolveBody('IF 1==0 (\r\n  EXIT /B) ELSE ("node.exe" "%dp0%\\entry.js" %*)'), { command: process.execPath, args: [entry] });
+		// Come in cmd, «echo ^"ok"» finisce con una virgoletta e un REM dopo «) ELSE» finisce il ramo: la riga dopo non è il
+		// loro seguito. Un «REM nota )» dentro un blocco non lo chiude: la riga nativa resta nel blocco.
+		for (const body of ['echo ^"ok"\r\n"%dp0%\\bin\\nativa.exe" %*', 'IF 1==0 (\r\n  echo no\r\n) ELSE REM nota ^\r\n"%dp0%\\bin\\nativa.exe" %*'])
+			assert.deepEqual(await resolveBody(body), { command: binary, args: [] }, body);
+		for (const body of ['echo ^"ok"\r\n"node.exe" --require=C:\\fuori\\hook.js "%dp0%\\entry.js" %*\r\n"node.exe" "%dp0%\\entry.js" %*',
+			'IF 1==0 (\r\n  echo no\r\n) ELSE REM nota ^\r\n"node.exe" --require=C:\\fuori\\hook.js "%dp0%\\entry.js" %*\r\n"node.exe" "%dp0%\\entry.js" %*',
+			'IF 1==0 (\r\n  REM nota )\r\n  "%dp0%\\bin\\nativa.exe" %*\r\n)'])
+			await assert.rejects(resolveBody(body), /non supportato/, body);
+		// Node avviato dopo una redirezione, con un CALL o da un altro programma, e un SET di _prog con la redirezione davanti:
+		// cmd li esegue, quindi lo shim si rifiuta invece di ignorarli.
+		for (const body of ['2>nul "node.exe" --require C:\\fuori\\hook.js "%dp0%\\entry.js" %*\r\n"%dp0%\\bin\\nativa.exe" %*',
+			'CALL node "%dp0%\\vecchio.js" %*\r\n"node.exe" "%dp0%\\entry.js" %*', 'start /b node "%dp0%\\vecchio.js"\r\n"node.exe" "%dp0%\\entry.js" %*',
+			'SET "_prog=node"\r\n2>nul SET "_prog=bun"\r\n"%_prog%" "%dp0%\\entry.js" %*', 'SET "_prog=node"\r\nCALL SET "_prog=bun"\r\n"%_prog%" "%dp0%\\entry.js" %*'])
+			await assert.rejects(resolveBody(body), /non supportato/, body);
+		// «node» dentro un nome o in un echo, title o set non è un avvio.
+		assert.deepEqual(await resolveBody('SET NODE_PATH=%dp0%\\node_modules\r\necho node pronto\r\ntitle node\r\n"node.exe" "%dp0%\\node_modules\\pkg\\entry.js" %*'),
+			{ command: process.execPath, args: [join(temp, 'node_modules', 'pkg', 'entry.js')] });
+		// Oltre i limiti (righe continuate, etichette, dimensione) lo shim si rifiuta, senza leggerlo a lungo.
+		for (const body of [`echo a ^\r\n${'b ^\r\n'.repeat(70)}c\r\n"%dp0%\\bin\\nativa.exe" %*`, `${Array.from({ length: 70 }, (_, i) => `:e${i}`).join('\r\n')}\r\n"%dp0%\\bin\\nativa.exe" %*`,
+			`REM ${'x'.repeat(70 * 1024)}\r\n"%dp0%\\bin\\nativa.exe" %*`])
+			await assert.rejects(resolveBody(body), /non supportato/, body.slice(0, 40));
+		// Il caso peggiore entro i limiti resta rapido.
+		const started = performance.now();
+		await assert.rejects(resolveBody(Array.from({ length: 200 }, () => `${'a ^\r\n'.repeat(63)}b`).join('\r\n')), /non supportato/);
+		assert.ok(performance.now() - started < 2000, `${performance.now() - started} ms`);
+		// Le opzioni di Node che caricano o eseguono altro codice prima dello script rendono lo shim inaccettabile, e così un
+		// «%_prog%» che non è Node o non è impostato; due avvii JavaScript diversi non ripiegano sull'eseguibile nativo.
+		for (const body of ['"node.exe" --require=C:\\fuori\\hook.js "%dp0%\\entry.js" %*', '"node.exe" -r "%dp0%\\entry.js" %*',
+			'"node.exe" --import=file:///C:/fuori/hook.mjs "%dp0%\\entry.js" %*', '"node.exe" --eval=1 "%dp0%\\entry.js" %*',
+			'"node.exe" --inspect "%dp0%\\entry.js" %*', 'SET "_prog=bun"\r\n"%_prog%" "%dp0%\\entry.js" %*', '"%_prog%" "%dp0%\\entry.js" %*',
+			'"node.exe" "%dp0%\\vecchio.js" %*\r\n"node.exe" "%dp0%\\entry.js" %*\r\n"%dp0%\\bin\\nativa.exe" %*',
+			'"node.exe" --title=A "%dp0%\\entry.js" %*\r\n"node.exe" --title=a "%dp0%\\entry.js" %*',
+			'SET "_prog=node"\r\nSET _prog="%dp0%\\altro.exe"\r\n"%_prog%" "%dp0%\\entry.js" %*', 'SET "_prog=node"\r\nSET "_prog=bun" 2>nul\r\n"%_prog%" "%dp0%\\entry.js" %*',
+			'"node.exe" --require C:\\fuori\\hook.js "%dp0%\\entry.js" %*\r\n"%dp0%\\bin\\nativa.exe" %*',
+			'"node.exe" "%dp0%\\..\\fuori.js" %*\r\n"%dp0%\\bin\\nativa.exe" %*'])
+			await assert.rejects(resolveBody(body), /non supportato/, body);
+		// Le due forme di SET dello shim npm, anche senza virgolette.
+		assert.deepEqual(await resolveBody('SET _prog=node\r\n"%_prog%" "%dp0%\\entry.js" %*'), { command: process.execPath, args: [entry] });
+		// Il node.exe accanto allo shim vale anche se il ramo che lo usa viene dopo quello con node.
+		assert.deepEqual(await resolveBody('@IF NOT EXIST "%~dp0\\node.exe" (\r\n  node  "%~dp0\\entry.js" %*\r\n) ELSE (\r\n  "%~dp0\\node.exe"  "%~dp0\\entry.js" %*\r\n)'), { command: join(temp, 'node.exe'), args: [entry] });
+		// Il node.exe accanto allo shim scartato dai controlli (qui vuoto) non torna dal PATH, dove la cartella dello shim npm
+		// globale di solito sta.
+		await writeFile(join(temp, 'node.exe'), '', 'utf8');
+		process.env.PATH = `${temp};${path}`;
+		assert.deepEqual(await resolveBody(npm), { command: process.execPath, args: [entry] });
+		// Così un node.exe vuoto in un'altra cartella del PATH (aggiornamento interrotto): vale il successivo.
+		await mkdir(join(temp, 'altro-node'));
+		await writeFile(join(temp, 'altro-node', 'node.exe'), '', 'utf8');
+		await mkdir(join(temp, 'node-pieno'));
+		await writeFile(join(temp, 'node-pieno', 'node.exe'), 'MZ', 'utf8');
+		process.env.PATH = `${join(temp, 'altro-node')};${join(temp, 'node-pieno')};${path}`;
+		assert.deepEqual(await resolveBody('"node.exe" "%dp0%\\entry.js" %*'), { command: join(temp, 'node-pieno', 'node.exe'), args: [entry] });
+		process.env.PATH = path;
+		// Uno script che un collegamento dentro il pacchetto porta fuori non vale; il pacchetto intero collegato (npm link,
+		// anche con @scope) sì.
+		const esterna = await mkdtemp(join(folder, 'cli-script-fuori-'));
+		const sviluppo = await mkdtemp(join(folder, 'cli-link-pacchetto-'));
+		try {
+			await writeFile(join(esterna, 'cli.js'), '', 'utf8');
+			await symlink(esterna, join(temp, 'node_modules', 'pkg', 'dist'), 'junction');
+			await assert.rejects(resolveBody('"node.exe" "%dp0%\\node_modules\\pkg\\dist\\cli.js" %*'), /non supportato/);
+			await writeFile(join(sviluppo, 'cli.js'), '', 'utf8');
+			await mkdir(join(temp, 'node_modules', '@scope'));
+			await symlink(sviluppo, join(temp, 'node_modules', '@scope', 'collegato'), 'junction');
+			assert.deepEqual(await resolveBody('"node.exe" "%dp0%\\node_modules\\@scope\\collegato\\cli.js" %*'), { command: process.execPath, args: [join(temp, 'node_modules', '@scope', 'collegato', 'cli.js')] });
+		} finally {
+			// rmdir toglie solo la giunzione, non la cartella a cui punta.
+			await rmdir(join(temp, 'node_modules', 'pkg', 'dist')).catch(() => {});
+			await rmdir(join(temp, 'node_modules', '@scope', 'collegato')).catch(() => {});
+			await rm(esterna, { recursive: true, force: true });
+			await rm(sviluppo, { recursive: true, force: true });
+		}
+	} finally {
+		process.env.PATH = path;
+		await rm(temp, { recursive: true, force: true });
+	}
 });
 
 test('Windows: un collegamento .exe verso un batch nella cartella dello shim si rifiuta', { skip: process.platform !== 'win32' }, async t => {
@@ -395,6 +598,23 @@ test('oscuramento: valori tra virgolette, a capo, non chiusi e «API key» con l
 		// CSI a 8 bit e OSC (collegamento del terminale) dentro il nome della chiave non ne impediscono l'oscuramento.
 		['Error: \u009b31mpassword\u009b0m=segreto123 failed', /password=\[oscurato\] failed$/],
 		['Error: \u001b]8;;https://esempio\u0007token=segreto123\u001b]8;;\u001b\\ failed', /token=\[oscurato\] failed$/],
+		// Una stringa di controllo senza terminatore finisce anche alla CSI a 8 bit che la segue, come all'ESC.
+		['Error: avviso\u001b]0;titolo\u009b1m token=segreto123 failed', /avviso token=\[oscurato\] failed$/],
+		// Utente e password dentro un URL (un proxy): resta lo schema.
+		['Error: proxy https://utente:segretissima@proxy.local:8080 rifiutato', /proxy https:\/\/\[oscurato\]@proxy\.local:8080 rifiutato$/],
+		['Error: "url":"http://mario:pa%40ss@esempio.it/x" failed', /"url":"http:\/\/\[oscurato\]@esempio\.it\/x" failed$/],
+		// Anche solo l'utente (un token), l'utente vuoto, una password lunga e le barre in escape del JSON.
+		['Error: clone https://tokenfittizio123@github.com/x failed', /clone https:\/\/\[oscurato\]@github\.com\/x failed$/],
+		['Error: proxy https://:chiavefittizia@proxy.local:8080 rifiutato', /proxy https:\/\/\[oscurato\]@proxy\.local:8080 rifiutato$/],
+		[`Error: proxy https://oauth2:${'a'.repeat(600)}@proxy.local rifiutato`, /proxy https:\/\/\[oscurato\]@proxy\.local rifiutato$/],
+		[String.raw`Error: {"proxy":"https:\/\/utente:segretissima@proxy:8080"} failed`, /"https:\\\/\\\/\[oscurato\]@proxy:8080"\} failed$/],
+		[String.raw`Error: {\"proxy\":\"https:\\/\\/utente:segretissima@proxy:8080\"} failed`, /https:\\\\\/\\\\\/\[oscurato\]@proxy:8080/],
+		// Come new URL vale l'ultimo @ dell'autorità: una password con un @ e un nome utente che è un indirizzo email.
+		['Error: proxy https://utente:pa@ssfittizia@proxy:8080 rifiutato', /proxy https:\/\/\[oscurato\]@proxy:8080 rifiutato$/],
+		['Error: proxy https://utente@dominio.it:segretofittizio@proxy rifiutato', /proxy https:\/\/\[oscurato\]@proxy rifiutato$/],
+		[`Error: proxy https://oauth2:${'b'.repeat(6000)}@proxy.local rifiutato`, /proxy https:\/\/\[oscurato\]@proxy\.local rifiutato$/],
+		// Un @ dopo la parte del percorso o della query non è di un utente.
+		['Error: https://esempio.it/a@b?x=c@d failed', /https:\/\/esempio\.it\/a@b\?x=c@d failed$/],
 		// U+009B seguito da «[» vale come ESC [; un controllo C1 rimasto da solo si toglie; un OSC lunghissimo dentro il nome
 		// non conta, e uno senza fine nasconde il resto, come in un terminale.
 		['Error: pass\u009b[1mword=segreto123 failed', /password=\[oscurato\] failed$/],
@@ -531,6 +751,17 @@ test('causa su stdout con stderr vuoto (altra senza login), senza segreti nella 
 		assert.match(updates.at(-1), /password: "\[oscurato\]" fine/);
 		assert.doesNotMatch(updates.at(-1), /prima riga|seconda riga/);
 	} finally { CLI_AGENTS.altra.buildArgs = original; }
+});
+
+test('errore JSON che finisce con una sequenza ANSI a metà: nella causa non restano i suoi parametri', () => {
+	const message = describeCliFailure('codex', '', '{"type":"error","message":"quota finita\\u001b[31"}');
+	assert.match(message, /quota finita$/);
+	// Lo stesso per la causa presa da stderr, anche con l'a capo finale o con uno stack dopo, e per un evento JSON con l'a capo.
+	for (const stderr of ['Error: quota finita\u001b[31', 'Error: quota finita\u001b[31\n', 'Error: quota finita\u001b[31\r\n    at run (cli.js:1:1)\n', 'Error: quota finita\u001b\n'])
+		assert.match(describeCliFailure('copilot', stderr), /quota finita$/, JSON.stringify(stderr));
+	assert.match(describeCliFailure('codex', '', '{"type":"error","message":"quota finita\\u001b[31\\n"}'), /quota finita$/);
+	// Una sequenza completa prima di un a capo si toglie come sempre e il testo resta.
+	assert.match(describeCliFailure('copilot', 'Error: \u001b[31mquota finita\u001b[0m\n'), /: quota finita$/);
 });
 
 test('l\'errore mostra la causa diagnostica ma oscura i segreti', async () => {

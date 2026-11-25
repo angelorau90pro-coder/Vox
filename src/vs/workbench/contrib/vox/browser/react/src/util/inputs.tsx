@@ -1405,8 +1405,9 @@ export const VoxCustomDropdownBox = <T extends NonNullable<any>>({
 	}, [isOpen, options, selectedIndex, getOptionsEqual]);
 	// La larghezza viene da measureRef, che ha i testi nuovi solo dopo il commit: si ricalcola la posizione (il middleware
 	// size rilegge la misura), altrimenti il menu resta largo quanto l'elenco di prima. In un effetto di layout, così il
-	// ricalcolo parte prima del disegno e non si vede un fotogramma alla larghezza vecchia.
-	const contentKey = dropdownContentKey(options, getOptionDropdownName, getOptionDropdownDetail);
+	// ricalcolo parte prima del disegno e non si vede un fotogramma alla larghezza vecchia. Con il menu chiuso la chiave non
+	// serve (non c'è niente da posizionare) e non si calcola.
+	const contentKey = isOpen ? dropdownContentKey(options, getOptionDropdownName, getOptionDropdownDetail) : '';
 	useLayoutEffect(() => {
 		if (isOpen) update();
 	}, [isOpen, contentKey, update]);
@@ -1492,8 +1493,9 @@ export const VoxCustomDropdownBox = <T extends NonNullable<any>>({
 	return (
 		<div className={`inline-block relative ${className}`}>
 			{/* Hidden measurement div */}
-			{/* Stessi bordo e margini del menu e delle voci (@@vox-popover, px-2 pr-4): la larghezza misurata è quella che
-			serve davvero, e i trattini restano come spazio fra nome e dettaglio invece di coprire i margini. */}
+			{/* Stessi bordo, margini e contenuto delle voci (@@vox-popover, px-2 pr-4, il dettaglio solo se c'è): la larghezza
+			misurata è quella che serve davvero. In fondo solo lo spazio della barra di scorrimento verticale (10 px nel
+			workbench), che compare quando le voci superano l'altezza massima e altrimenti accorcerebbe il nome. */}
 			<div
 				ref={measureRef}
 				className="opacity-0 pointer-events-none absolute -left-[999999px] -top-[999999px] flex flex-col @@vox-popover"
@@ -1508,9 +1510,9 @@ export const VoxCustomDropdownBox = <T extends NonNullable<any>>({
 							<div className="w-4 flex-shrink-0" />
 							<span className="flex justify-between w-full gap-x-1">
 								<span>{optionName}</span>
-								<span className="truncate max-w-64">{optionDetail}</span>
-								<span>______</span>
+								{optionDetail && <span className="truncate max-w-64">{optionDetail}</span>}
 							</span>
+							<div className="w-2.5 flex-shrink-0" />
 						</div>
 					)
 				})}
