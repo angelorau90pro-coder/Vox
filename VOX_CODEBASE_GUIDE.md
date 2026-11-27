@@ -35,8 +35,8 @@ Per usare librerie Node o accedere al sistema dal lato `browser/`, Vox adotta du
 
 ### Canali IPC (`browser`/`common` ↔ `electron-main`)
 
-- **LLM e modelli**: `common/sendLLMMessageService.ts` (`ILLMMessageService`) comunica sul canale `vox-channel-llmMessage` con `electron-main/sendLLMMessageChannel.ts` (`LLMMessageChannel`). Espone i comandi `sendLLMMessage`, `abort`, `cliAgentList`, `voxLocalList` e gli eventi in streaming `onText_sendLLMMessage`, `onFinalMessage_sendLLMMessage`, `onError_sendLLMMessage`, oltre agli eventi di risposta dell'elenco dei modelli locali (`onSuccess_list_voxLocal`, `onError_list_voxLocal`).
-- **Server MCP**: `common/mcpService.ts` (`IMCPService`) comunica con `electron-main/mcpChannel.ts` (`MCPChannel`).
+- **LLM e modelli**: `common/sendLLMMessageService.ts` (`ILLMMessageService`) comunica sul canale `vox-channel-llmMessage` con `electron-main/sendLLMMessageChannel.ts` (`LLMMessageChannel`). Espone i comandi `sendLLMMessage`, `abort`, `cliAgentList`, `cliAgentModels`, `voxLocalList` e gli eventi in streaming `onText_sendLLMMessage`, `onFinalMessage_sendLLMMessage`, `onError_sendLLMMessage`, oltre agli eventi di risposta dell'elenco dei modelli locali (`onSuccess_list_voxLocal`, `onError_list_voxLocal`).
+- **Server MCP**: `common/mcpService.ts` (`IMCPService`) comunica sul canale `vox-channel-mcp` con `electron-main/mcpChannel.ts` (`MCPChannel`), che avvia i server di `~/.vox/mcp.json` (stdio, HTTP o SSE). Un server spento dall'utente non viene avviato; alla chiusura di Vox i server avviati si chiudono.
 - **Source Control (messaggi di commit)**: `browser/voxSCMService.ts` comunica con `electron-main/voxSCMMainService.ts`, esposto come canale `vox-channel-scm` con `ProxyChannel`. Tutti i canali sono registrati in `src/vs/code/electron-main/app.ts`.
 - **Informazioni di debug**: `common/voxDebugInfoService.ts` (`IVoxDebugInfoService`) usa `ProxyChannel.toService` sul canale `vox-channel-debug-info` con `electron-main/voxDebugInfoMainService.ts`, per il comando «Vox: Log Debug Info» (versione e sistema operativo, mostrati solo sul PC). Vox non raccoglie statistiche d'uso.
 
@@ -106,8 +106,8 @@ React / editCodeService
 Il provider `cliAgent` permette di usare strumenti CLI già installati e autenticati dall'utente, senza chiavi API in Vox. L'implementazione è in `electron-main/llmMessage/cliAgents.ts`; la guida tecnica dettagliata è in `electron-main/llmMessage/CLI_AGENTS.md`.
 
 - **CLI supportate in `CLI_AGENTS`**: `codex`, `agy`, `devin`, `copilot`, `opencode`, `kimi`, `altra`.
-- **Rilevamento e formato modelli**: cerca gli eseguibili con `where.exe` (Windows) o `which` (altri sistemi) senza avviare le IA. Nel selettore della chat il valore salvato è `<ia>` oppure `<ia>:<modello>`.
-- **Sicurezza dell'avvio**: usa sempre `spawn(..., { shell: false })`. Su Windows gli shim `.cmd` di npm vengono risolti allo script JS sottostante e lanciati con Node (`ELECTRON_RUN_AS_NODE`). I prompt lunghi oltre 12.000 caratteri passano via `stdin` per Codex e Altra o come allegato temporaneo per OpenCode.
+- **Rilevamento e formato modelli**: cerca gli eseguibili nelle cartelle del `PATH` dentro Vox (senza `where.exe` né `which`) e, su Windows, poi nelle cartelle degli installer ufficiali, senza avviare le IA. Nel selettore della chat il valore salvato è `<ia>` oppure `<ia>:<modello>`.
+- **Sicurezza dell'avvio**: usa sempre `spawn(..., { shell: false })`. Su Windows gli shim `.cmd` di npm vengono risolti all'`.exe` del pacchetto oppure allo script JS sottostante, lanciato con il Node del `PATH` (senza Node, con quello di Vox tramite `ELECTRON_RUN_AS_NODE`). I prompt lunghi oltre 12.000 caratteri passano via `stdin` per Codex e Altra o come allegato temporaneo per OpenCode.
 - **Permessi**: chat normale e raccolta usano profili di sola lettura; la modalità agente abilita la modifica dei file nella prima cartella locale del workspace solo dopo consenso esplicito dell'utente (`kimi` resta sempre in sola lettura).
 - **Timeout e output**: il timeout predefinito è 600 secondi e termina l'albero dei processi (`taskkill /T /F` su Windows). `devin`, `copilot` e `altra` inviano lo streaming stdout ripulito dalle sequenze ANSI; `codex`, `opencode`, `kimi` e `agy` restituiscono la risposta finale estratta dagli eventi JSON.
 

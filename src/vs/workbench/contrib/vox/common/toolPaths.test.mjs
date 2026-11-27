@@ -436,7 +436,7 @@ test('chatThreadService: il checkpoint di una modifica apre prima solo un file d
 	const caller = between('const { awaitingUserApproval, interrupted, superseded } = await this._runToolCall(', 'if (awaitingUserApproval) { isRunningWhenEnd');
 	assert.match(caller, /\{ preapproved: false, unvalidatedToolParams: toolCall\.rawParams, isStillValid \}\)/);
 	assert.ok(caller.indexOf('if (superseded) return') >= 0 && caller.indexOf('if (superseded) return') < caller.indexOf('if (interrupted) {'));
-	assert.match(strip(between('private async _runChatAgent(', 'const { awaitingUserApproval, interrupted, superseded } = await this._runToolCall(')), /const isStillValid = \(\) => !interruptedWhenIdle && this\._agentRunSeq\.get\(threadId\) === runId\s*const cliWriteFolder = /);
+	assert.match(strip(between('private async _runChatAgent(', 'const { awaitingUserApproval, interrupted, superseded } = await this._runToolCall(')), /const isStillValid = \(\) => !interruptedWhenIdle && this\._agentRunSeq\.get\(threadId\) === runId\s*if \(run\) run\.isStillValid = isStillValid\s*if \(callThisToolFirst\) \{/);
 	// _isOutsideWorkspace dà «fuori» anche per un collegamento simbolico o una giunzione nel progetto, e nel dubbio.
 	// Un percorso fuori da ogni cartella del progetto esce prima di qualunque accesso al disco, e «dentro» si dice in
 	// un punto solo: risalendo si è arrivati alla cartella del progetto senza incontrare collegamenti
@@ -502,4 +502,29 @@ test('traduzioni: i messaggi nuovi hanno la loro voce italiana', async () => {
 	assert.ok(!src.includes('"{0} is a project folder: Vox does not delete it."'));
 	// le versioni di prima degli avvisi sui percorsi non restano fra le traduzioni
 	for (const old of ["This path always needs your approval: it is in the project's .vox folder or goes through a link.", '{0}: this path goes through a link that may point outside the project folder and always needs your approval.', '{0}: this path goes through a link that may point outside the project folder, or Vox could not check it: it always needs your approval.']) assert.ok(!src.includes(`"${old}"`), old);
+});
+
+test('editCodeService: dopo un errore a metà modifica niente accettazione automatica prima dell\'annullamento', async () => {
+	// L'accettazione è un passo a sé nella cronologia: fatta dopo un errore, l'annullamento che segue toglierebbe solo
+	// quella e nel file resterebbe la modifica arrivata a metà.
+	const src = (await read('../browser/editCodeService.ts')).replaceAll('\r\n', '\n');
+	assert.equal(src.match(/const onDone = \(failed = false\) => \{/g)?.length, 3);
+	// e niente salvataggio su disco della modifica a metà: l'annullamento rimette a posto solo l'editor
+	assert.equal(src.match(/\n\t+if \(!failed\) onFinishEdit\(\)\n/g)?.length, 3);
+	// i tre `onDone` che possono fallire non salvano più senza quel controllo
+	for (const part of src.split('const onDone = (failed = false) => {').slice(1)) assert.equal(/\n\t+onFinishEdit\(\)\n/.test(part.slice(0, part.indexOf('const onError = '))), false);
+	assert.equal(src.match(/if \(!failed && this\._settingsService\.state\.globalSettings\.autoAcceptLLMChanges\) \{/g)?.length, 3);
+	assert.equal(src.match(/\t\t\tonDone\(true\)\n\t\t\tthis\._undoHistory\(uri\)/g)?.length, 3);
+	// l'unica accettazione automatica senza quel controllo è quella delle modifiche immediate, che non hanno errori a metà
+	assert.equal(src.match(/if \(this\._settingsService\.state\.globalSettings\.autoAcceptLLMChanges\) \{/g)?.length ?? 0, 1);
+});
+
+test('chatThreadService: un\'esecuzione superata non tocca lo stato della chat dopo lo strumento approvato né dopo la risposta', async () => {
+	const src = (await read('../browser/chatThreadService.ts')).replaceAll('\r\n', '\n');
+	const agent = src.slice(src.indexOf('private async _runChatAgent('), src.indexOf('private _addCheckpoint('));
+	assert.ok(agent.length > 1000, 'forma di chatThreadService.ts cambiata: aggiornare i confini del test');
+	// dopo lo strumento già approvato: esce se interrotta o se nel frattempo è partita un'altra esecuzione
+	assert.match(agent, /if \(interrupted \|\| !isStillValid\(\)\) return\n\t\t\}/);
+	// dopo l'attesa della risposta: lo stato «LLM» può essere già quello dell'esecuzione nuova
+	assert.match(agent, /const llmRes = await messageIsDonePromise[^\n]*\n\s*\/\/[^\n]*\n\s*if \(this\.streamState\[threadId\]\?\.isRunning !== 'LLM' \|\| !isStillValid\(\)\) \{/);
 });

@@ -7,6 +7,7 @@
 import { t } from '../../common/voxI18n.js';
 /* eslint-disable */
 import OpenAI, { ClientOptions } from 'openai';
+import { Agent } from 'undici';
 /* eslint-enable */
 
 import { LLMChatMessage, LLMFIMMessage, ModelListParams, OnError, OnFinalMessage, OnText, RawToolCallObj, RawToolParamsObj, VoxLocalModelResponse } from '../../common/sendLLMMessageTypes.js';
@@ -54,15 +55,30 @@ export type ListParams_Internal<ModelResponse> = ModelListParams<ModelResponse>
 const newVoxLocalSDK = ({ includeInPayload, voxLocalBaseURL }: { includeInPayload?: { [s: string]: any }, voxLocalBaseURL?: string }) => {
 	const commonPayloadOpts: ClientOptions = {
 		dangerouslyAllowBrowser: true,
+		// nessun nuovo tentativo dell'SDK: con llama-server su questo PC un errore (modello di conversazione che fallisce,
+		// processo chiuso, tempo scaduto) si ripete uguale, e ogni tentativo rimanderebbe e rileggerebbe tutto il prompt
+		maxRetries: 0,
+		timeout: VOX_LOCAL_REQUEST_TIMEOUT_MS,
 		...includeInPayload,
 	}
 	if (!voxLocalBaseURL) throw new Error(t("The local model has not been started."))
 	if (!isLoopbackURL(voxLocalBaseURL)) throw new Error(t("Vox only talks to local models on this PC: {0} was refused.", voxLocalBaseURL))
 	// llama-server non chiede una chiave: l'SDK ne vuole comunque una non vuota
 	// il `fetch` di Node e quello dei tipi dell'SDK descrivono la stessa funzione con tipi diversi: da qui la conversione
-	const localFetch = withoutRedirects(fetch) as unknown as ClientOptions['fetch']
+	localDispatcher ??= new Agent({ headersTimeout: 0 })
+	const dispatcher = localDispatcher
+	const localFetch = withoutRedirects((input: any, init?: any) => fetch(input, { ...init, dispatcher })) as unknown as ClientOptions['fetch']
 	return new OpenAI({ ...commonPayloadOpts, baseURL: voxLocalBaseURL, apiKey: 'vox-locale', fetch: localFetch })
 }
+// Tempo massimo prima che llama-server cominci a rispondere: la lettura di un prompt lungo su un PC senza scheda video
+// può superare i 10 minuti predefiniti dell'SDK. Lo Stop dell'utente vale sempre.
+const VOX_LOCAL_REQUEST_TIMEOUT_MS = 60 * 60 * 1000
+// Il fetch di Node chiude da sé una richiesta le cui intestazioni di risposta tardano più di 5 minuti
+// (UND_ERR_HEADERS_TIMEOUT, provato nel motore di Vox: «fetch failed» a 300 secondi), molto prima del tempo qui sopra:
+// llama-server manda le intestazioni solo dopo aver letto il prompt. Le richieste ai modelli locali passano da un
+// Agent senza quel limite: vale il tempo dell'SDK. Resta il limite fra un pezzo e l'altro della risposta (5 minuti),
+// che ferma una risposta rimasta a metà.
+let localDispatcher: Agent | undefined
 
 
 // VOX: la forma sta in common (openAICompatibleToolOf), perché il processo della finestra conti gli stessi caratteri
@@ -226,11 +242,20 @@ const _sendOpenAICompatibleChat = async ({ messages, onText, onFinalMessage, onE
 		})
 		// when error/fail - this catches errors of both .create() and .then(for await)
 		.catch(error => {
-			onError({ message: error + '', fullError: error });
+			// Tempo scaduto: un altro tentativo aspetterebbe di nuovo fino a un'ora per lo stesso prompt, quindi non si ripete.
+			onError({ message: voxLocalErrorMessage(error), fullError: error, ...(error instanceof OpenAI.APIConnectionTimeoutError ? { noRetry: true } : {}) });
 		})
 }
 
 
+
+// L'SDK riassume in inglese un llama-server che non risponde (processo chiuso o caduto, porta senza nessuno) e il
+// fetch di Node dice solo «fetch failed» o «terminated» (connessione chiusa a metà risposta): si dice cosa è successo.
+const voxLocalErrorMessage = (error: unknown): string => {
+	if (error instanceof OpenAI.APIConnectionTimeoutError) return t('The local model did not start answering within {0} minutes: the conversation may be too long for this PC. Start a new chat or reduce the context in Settings > Local AI > Installed models.', VOX_LOCAL_REQUEST_TIMEOUT_MS / 60000)
+	if (error instanceof OpenAI.APIConnectionError || (error instanceof TypeError && (error.message === 'fetch failed' || error.message === 'terminated'))) return t("The local model did not answer: it may have stopped. Try again, or check the local AI folder in Vox's Settings.")
+	return error + ''
+}
 
 type CallFnOfProvider = {
 	[providerName in ProviderName]: {

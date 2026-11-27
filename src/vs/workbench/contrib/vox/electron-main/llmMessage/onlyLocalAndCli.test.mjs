@@ -44,9 +44,12 @@ test('nessun sorgente di Vox importa una libreria di un servizio cloud; i pacche
 			external.set(name.startsWith('@') ? name.split('/').slice(0, 2).join('/') : name.split('/')[0], file);
 		}
 	}
-	// openai: solo il client verso llama-server su questo PC; @modelcontextprotocol/sdk: i server MCP scelti dall'utente
-	assert.deepEqual([...external.keys()].sort(), ['@modelcontextprotocol/sdk', 'openai']);
+	// openai: solo il client verso llama-server su questo PC; @modelcontextprotocol/sdk: i server MCP scelti dall'utente;
+	// undici: solo l'Agent che toglie al fetch verso llama-server il limite di 5 minuti sulle intestazioni
+	assert.deepEqual([...external.keys()].sort(), ['@modelcontextprotocol/sdk', 'openai', 'undici']);
 	assert.equal(external.get('openai'), 'electron-main/llmMessage/sendLLMMessage.impl.ts');
+	assert.equal(external.get('undici'), 'electron-main/llmMessage/sendLLMMessage.impl.ts');
+	assert.deepEqual([...(await read('electron-main/llmMessage/sendLLMMessage.impl.ts')).matchAll(/^import (.+) from 'undici'/gm)].map(match => match[1]), ['{ Agent }']);
 });
 
 test('i fornitori sono due in ogni elenco: impostazioni, implementazioni, guardia e comandi del canale', async () => {
@@ -91,8 +94,10 @@ test('il client dei modelli locali accetta solo indirizzi di questo PC', async (
 	assert.equal(/^import /m.test(guard), false, 'providerGuard.ts deve restare senza importazioni: aggiornare il test');
 	const created = [], fetched = [];
 	class OpenAI { constructor(options) { created.push(options); } }
+	const agents = [];
+	class Agent { constructor(options) { this.options = options; agents.push(this); } }
 	const fakeFetch = async (...args) => { fetched.push(args); return 'risposta'; };
-	const { isLoopbackURL, withoutRedirects, newVoxLocalSDK } = evaluate('OpenAI', 'fetch', stripTypeScriptTypes(guard + impl.slice(start, end)).replace(/^export /gm, '') + '; return { isLoopbackURL, withoutRedirects, newVoxLocalSDK };')(OpenAI, fakeFetch);
+	const { isLoopbackURL, withoutRedirects, newVoxLocalSDK } = evaluate('OpenAI', 'Agent', 'fetch', stripTypeScriptTypes(guard + impl.slice(start, end)).replace(/^export /gm, '') + '; return { isLoopbackURL, withoutRedirects, newVoxLocalSDK };')(OpenAI, Agent, fakeFetch);
 	for (const url of ['http://127.0.0.1:8192/v1', 'http://127.0.0.1:8193', 'http://localhost:8192/v1', 'http://[::1]:8194/v1']) assert.equal(isLoopbackURL(url), true, url);
 	for (const url of [
 		'https://api.openai.com/v1', 'https://api.anthropic.com', 'http://192.168.1.10:8192/v1', 'http://10.0.0.2:11434', 'http://0.0.0.0:8192/v1',
@@ -108,9 +113,14 @@ test('il client dei modelli locali accetta solo indirizzi di questo PC', async (
 	assert.equal(created[0].apiKey, 'vox-locale');
 	// le richieste del client non seguono i reindirizzamenti: chi risponde sulla porta locale non le manda altrove
 	assert.equal(await created[0].fetch('http://127.0.0.1:8192/v1/chat/completions', { method: 'POST', body: 'x', redirect: 'follow' }), 'risposta');
-	assert.deepEqual(fetched, [['http://127.0.0.1:8192/v1/chat/completions', { method: 'POST', body: 'x', redirect: 'error' }]]);
+	// ... e passano dall'Agent senza limite sulle intestazioni (uno solo per tutti i client), che non cambia la destinazione
+	assert.deepEqual(agents.map(agent => agent.options), [{ headersTimeout: 0 }]);
+	assert.deepEqual(fetched, [['http://127.0.0.1:8192/v1/chat/completions', { method: 'POST', body: 'x', redirect: 'error', dispatcher: agents[0] }]]);
+	newVoxLocalSDK({ voxLocalBaseURL: 'http://127.0.0.1:8193/v1' });
+	assert.equal(agents.length, 1);
 	assert.equal(await withoutRedirects(fakeFetch)('http://127.0.0.1:8193/health'), 'risposta');
 	assert.deepEqual(fetched[1], ['http://127.0.0.1:8193/health', { redirect: 'error' }]);
+	assert.equal(created.length, 2);
 	// con il fetch vero: un reindirizzamento è un errore e la destinazione non riceve niente
 	{
 		const { createServer } = await import('node:http');
@@ -136,7 +146,7 @@ test('il client dei modelli locali accetta solo indirizzi di questo PC', async (
 	assert.throws(() => newVoxLocalSDK({ voxLocalBaseURL: 'https://api.openai.com/v1' }), /Vox parla solo con i modelli locali su questo PC: https:\/\/api\.openai\.com\/v1 è stato rifiutato\./);
 	assert.throws(() => newVoxLocalSDK({ voxLocalBaseURL: 'http://192.168.1.10:8192/v1' }), /è stato rifiutato/);
 	assert.throws(() => newVoxLocalSDK({}), /Il modello locale non è stato avviato|not been started/);
-	assert.equal(created.length, 1);
+	assert.equal(created.length, 2);
 	// l'unico client creato in tutto il file è questo
 	assert.equal(impl.match(/new OpenAI\(/g).length, 1);
 	assert.equal(/new (Anthropic|GoogleGenAI|Mistral|Groq|Ollama|AzureOpenAI)\b/.test(impl), false);
@@ -169,15 +179,19 @@ test('nessun indirizzo di un servizio di IA in cloud nei sorgenti di Vox (i coll
 
 test('scarico e ricerca dei modelli sono gli unici accessi a Internet: solo Hugging Face, in una cartella loro, senza dati dell\'utente', async () => {
 	const files = (await sourceFiles()).filter(file => !file.startsWith('browser/react/'));
-	// Chi usa `fetch`: le richieste alle IA locali (su questo PC, provate qui sopra), lo scarico e la ricerca dei modelli. Nessun altro.
+	// Chi usa `fetch`: le richieste alle IA locali (su questo PC, provate qui sopra), lo scarico e la ricerca dei modelli. Nessun altro,
+	// salvo il canale MCP: lì `fetch` non apre un accesso nuovo, aggiunge le intestazioni di mcp.json alla richiesta che
+	// l'SDK fa comunque verso il server scelto dall'utente (controllato più sotto).
 	// («fetch failed» in `sendLLMMessage.ts` è il testo di un errore, non una richiesta.)
 	const users = [];
 	for (const file of files) if (/\bfetch\b/.test((await read(file)).replace(/\/\/.*$/gm, '').replace(/fetch failed/g, ''))) users.push(file);
 	assert.deepEqual(users.sort(), [
 		'electron-main/llmMessage/localModels.ts', 'electron-main/llmMessage/sendLLMMessage.impl.ts',
 		'electron-main/llmMessage/voxLocalFIM.ts', 'electron-main/localModelLibrary/localModelDownload.ts',
-		'electron-main/localModelLibrary/localModelSearch.ts',
+		'electron-main/localModelLibrary/localModelSearch.ts', 'electron-main/mcpChannel.ts',
 	]);
+	const mcp = await read('electron-main/mcpChannel.ts');
+	assert.deepEqual([...mcp.replace(/\/\/.*$/gm, '').matchAll(/\bfetch\b.*/g)].map(match => match[0]), ["fetch: (input, init) => fetch(input, { ...init, headers: { ...init?.headers, ...headers, Accept: 'text/event-stream' } }) },"]);
 
 	// La ricerca (voluta dall'utente il 18/11/2026): non importa niente oltre ai contratti e alle traduzioni, quindi non
 	// può leggere impostazioni, conversazioni o file. Una sola `fetch`, sempre GET e senza corpo, verso un indirizzo che

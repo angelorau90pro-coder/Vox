@@ -2,11 +2,13 @@ import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { readFile } from 'node:fs/promises';
 import { stripTypeScriptTypes } from 'node:module';
-import * as path from 'node:path';
+import { win32 as path } from 'node:path';
 import { test } from 'node:test';
 import { evaluate } from '../../common/voxI18n.fixture.mjs';
 
 const source = stripTypeScriptTypes((await readFile(new URL('./localModels.ts', import.meta.url), 'utf8')).replace(/^import .*;\r?\n/gm, '')).replace(/export /g, '');
+// Il banco simula Windows (piattaforma predefinita 'win32', taskkill, unità C–Z): si usano sempre i percorsi win32,
+// anche quando i test girano su Linux o macOS, così prodotto e attese usano lo stesso modulo dei percorsi.
 const folder = path.resolve('local-model-fixture');
 const timer = (callback, ms) => setTimeout(callback, ms);
 const runtimeNames = ['spawn', 'execFile', 'access', 'readFile', 'mkdir', 'open', 'dirname', 'isAbsolute', 'join', 'resolve', 'relative', 'sep', 'homedir', 'process', 'fetch', 'setTimeout', 'clearTimeout'];
@@ -26,9 +28,10 @@ function harness({ manifest = mf(), responses = [], platform = 'win32', access: 
 		open: async (file, mode) => { opens.push([file, mode]); if (mode === 'w') files.set(file, ''); return { fd: 1, close: async () => {} } },
 	};
 	const spawn = (command, args, options) => {
-		const child = new EventEmitter(); child.pid = 500 + spawns.length; child.exitCode = null; child.signalCode = null;
+		// come il vero `spawn`: un processo che non parte non ha PID
+		const child = new EventEmitter(); child.pid = spawnError ? undefined : 500 + spawns.length; child.exitCode = null; child.signalCode = null;
 		child.kill = signal => { kills.push([child.pid, signal]); child.exitCode = 1; child.emit('close', 1) };
-		spawns.push({ command, args, options, child }); children.set(child.pid, child);
+		spawns.push({ command, args, options, child }); if (child.pid != null) children.set(child.pid, child);
 		if (spawnError) queueMicrotask(() => child.emit('error', spawnError));
 		return child;
 	};
@@ -424,6 +427,44 @@ test('avvia con argomenti attesi, shell disabilitata, bind loopback e attende he
 	assert.deepEqual(h.spawns[0].args.map(value => value.replaceAll('/', '\\')), ['-m', path.join(folder, 'modelli', 'a.gguf'), '--alias', 'a', '-ngl', '99', '-c', '4096', '-fa', 'on', '-np', '1', '--jinja', '--host', '127.0.0.1', '--port', '8192', '--chat-template-file', path.join(folder, 'avvia', 'a.jinja')]);
 	assert.equal(h.spawns[0].options.shell, false); assert.equal(h.spawns[0].options.windowsHide, true); assert.equal(h.spawns[0].options.cwd, path.join(folder, 'motore'));
 	lease.release(); lease.release();
+});
+
+test('llama-server parte senza le variabili LLAMA_ARG_* e LLAMA_API_KEY del PC, con il resto dell\'ambiente', async () => {
+	const h = harness({ responses: [async () => null, async url => url.endsWith('/health') ? answer(200) : null] });
+	const env = { Path: 'C:\\Windows', SystemRoot: 'C:\\Windows', LLAMA_API_KEY: 'segreta', llama_arg_ssl_key_file: 'k.pem', LLAMA_ARG_API_PREFIX: '/x', LLAMA_ARG_HF_REPO: 'altro/modello', LLAMA_CACHE: 'C:\\cache' };
+	const lease = await h.manager({ env }).acquire(folder, 'a');
+	assert.deepEqual(h.spawns[0].options.env, { Path: 'C:\\Windows', SystemRoot: 'C:\\Windows', LLAMA_CACHE: 'C:\\cache' });
+	// l'ambiente di Vox non cambia
+	assert.equal(env.LLAMA_API_KEY, 'segreta');
+	lease.release();
+});
+
+test('un secondo errore del processo avviato non fa cadere Vox (nessun errore senza ascoltatori)', async () => {
+	const h = harness({ responses: [async () => null, async url => url.endsWith('/health') ? answer(200) : null] });
+	const lease = await h.manager().acquire(folder, 'a');
+	const child = h.spawns[0].child;
+	child.emit('error', Error('kill non riuscito'));
+	child.emit('error', Error('ancora'));
+	// il processo è ancora vivo: resta di Vox (prima usciva da `owned` e nessuno lo chiudeva più) e non passa per
+	// un avvio fallito
+	assert.equal(child.spawnError, undefined);
+	assert.equal(h.owned.get(8192)?.child, child);
+	lease.release();
+	// e all'uscita Vox lo chiude
+	await h.manager().shutdown();
+	assert.deepEqual(h.execs.map(item => item.args), [['/PID', String(child.pid), '/T', '/F']]);
+	assert.equal(h.owned.size, 0);
+});
+
+test('un errore dopo l\'uscita del processo avviato libera la porta', async () => {
+	const h = harness({ responses: [async () => null, async url => url.endsWith('/health') ? answer(200) : null] });
+	const lease = await h.manager().acquire(folder, 'a');
+	const child = h.spawns[0].child;
+	child.exitCode = 1;
+	child.emit('error', Error('uscito'));
+	assert.equal(child.spawnError.message, 'uscito');
+	assert.equal(h.owned.size, 0);
+	lease.release();
 });
 
 test('riusa server esterno dello stesso modello senza avviarlo o chiuderlo', async () => {

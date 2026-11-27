@@ -188,6 +188,8 @@ class MCPService extends Disposable implements IMCPService {
 		const allTools: InternalToolInfo[] = []
 		for (const serverName in this.state.mcpServerOfName) {
 			const server = this.state.mcpServerOfName[serverName];
+			// VOX: solo i server accesi e collegati: gli strumenti di un server spento (o in caricamento) non si offrono al modello
+			if (server.status !== 'success') continue
 			server.tools?.forEach(tool => {
 				allTools.push({
 					description: tool.description || '',
@@ -277,7 +279,10 @@ class MCPService extends Disposable implements IMCPService {
 
 		// set isOn to any new servers in the config
 		const addedUserStateOfName: MCPUserStateOfName = {}
-		for (const name of addedServerNames) { addedUserStateOfName[name] = { isOn: true } }
+		// VOX: «nuovo» per questa finestra (che a ogni avvio parte senza server) non vuol dire nuovo per l'utente: un server
+		// che ha già una scelta salvata la tiene. Prima un server spento dall'utente si riaccendeva a ogni avvio di Vox.
+		const savedUserStateOfName = this.voxSettingsService.state.mcpUserStateOfName
+		for (const name of addedServerNames) { if (!savedUserStateOfName[name]) addedUserStateOfName[name] = { isOn: true } }
 		await this.voxSettingsService.addMCPUserStateOfNames(addedUserStateOfName);
 
 		// delete isOn for any servers that no longer show up in the config
@@ -295,7 +300,17 @@ class MCPService extends Disposable implements IMCPService {
 			removedServerNames,
 			updatedServerNames,
 			userStateOfName: this.voxSettingsService.state.mcpUserStateOfName,
-		})
+		}).catch(e => { console.error('Vox MCP: refresh failed', e); return undefined })
+			.then(done => { if (done !== true) this._failLoading(Object.keys(newConfigFileJSON.mcpServers)) })
+	}
+
+	// VOX: il processo principale non ha confermato l'operazione (canale chiuso, errore, server che non conosce): nessun
+	// evento aggiornerà lo stato, quindi i server rimasti «in caricamento» mostrano l'errore invece di restarci per sempre
+	private _failLoading(serverNames: string[]) {
+		for (const serverName of serverNames) {
+			if (this.state.mcpServerOfName[serverName]?.status !== 'loading') continue
+			this._setMCPServerState(serverName, { status: 'error', error: t("The MCP server could not be updated: reload the window or check mcp.json.") })
+		}
 	}
 
 	stringifyResult(result: RawMCPToolCall): string {
@@ -319,12 +334,15 @@ class MCPService extends Disposable implements IMCPService {
 		this._setMCPServerState(serverName, { status: 'loading', tools: [] })
 
 		await this.voxSettingsService.setMCPServerState(serverName, { isOn });
-		this.channel.call('toggleMCPServer', { serverName, isOn })
+		const done = await this.channel.call('toggleMCPServer', { serverName, isOn }).catch(e => { console.error('Vox MCP: toggle failed', e); return undefined })
+		if (done !== true) this._failLoading([serverName])
 	}
 
 
 	public async callMCPTool(toolData: MCPToolCallParams): Promise<{ result: RawMCPToolCall }> {
-		const result = await this.channel.call<RawMCPToolCall>('callTool', toolData);
+		const result = await this.channel.call<RawMCPToolCall | undefined>('callTool', toolData);
+		// VOX: senza risposta (errore interno del canale) si dice che la chiamata è fallita, invece di un TypeError
+		if (!result) throw new Error(t("Failed to call tool \"{0}\" on server \"{1}\".", toolData.toolName, toolData.serverName))
 		if (result.event === 'error') {
 			throw new Error(t("Error: {0}", result.text))
 		}

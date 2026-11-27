@@ -346,6 +346,22 @@ export const extractXMLToolsWrapper = (
 		// treat like just got text before calling onFinalMessage (or else we sometimes miss the final chunk that's new to finalMessage)
 		newOnText({ ...params })
 
+		// VOX: il testo trattenuto perché poteva essere l'inizio di un tag (per esempio una risposta che finisce con «<»)
+		// a risposta finita è testo: senza questo la fine della risposta si perdeva
+		// Nel testo trattenuto può esserci anche una chiamata intera (l'ultimo pezzo la chiude e finisce con «<»): si
+		// cerca come in newOnText, altrimenti il suo XML finirebbe nella risposta e lo strumento non partirebbe.
+		if (foundOpenTag === null && openToolTagBuffer) {
+			fullText += openToolTagBuffer
+			openToolTagBuffer = ''
+			const i = findIndexOfAny(fullText, toolOpenTags)
+			if (i !== null) {
+				const [idx, toolTag] = i
+				foundOpenTag = { idx, toolName: toolTag.substring(1, toolTag.length - 1) as ToolName }
+				fullText = fullText.substring(0, idx)
+				latestToolCall = parseXMLPrefixToToolCall(foundOpenTag.toolName, toolId, trueFullText.substring(idx, Infinity), toolOfToolName)
+			}
+		}
+
 		fullText = fullText.trimEnd()
 		const toolCall = latestToolCall
 

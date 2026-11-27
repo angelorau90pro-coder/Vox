@@ -8,9 +8,12 @@ import { spawn, execFile } from 'node:child_process';
 import { access, readFile, readdir, mkdtemp, open, realpath, stat, writeFile, rm } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
 import { constants as fsConstants } from 'node:fs';
-import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
+import { basename, delimiter, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 
-type AgentOptions = { model?: string; cwd: string; write?: boolean; profile?: string; stdin?: boolean; promptFile?: string };
+// Variante della CLI riconosciuta dai file installati (detectCliVariant): OpenCode 2.x (@opencode/cli) o la vecchia kimi-cli
+// in Python. Senza variante valgono i flag di opencode-ai 1.x e di Kimi Code.
+export type CliVariant = 'opencode2' | 'kimiPython';
+type AgentOptions = { model?: string; cwd: string; write?: boolean; profile?: string; stdin?: boolean; promptFile?: string; variant?: CliVariant };
 // `parseOutput` riceve anche gli eventi JSON già letti da stdout, se chi chiama li ha (così stdout si analizza una volta).
 type CliAgent = { command: string; buildArgs: (prompt: string, options: AgentOptions) => string[]; parseOutput: (stdout: string, list?: any[]) => string };
 const modelArgs = (model?: string, flag = '--model') => model ? [flag, model] : [];
@@ -58,22 +61,27 @@ const opencodeAnswer = (stdout: string, list = events(stdout)) => {
 	}
 	return last.join('\n\n');
 };
+// Come il filtro della documentazione di kimi (role assistant, content presente, nessun tool_calls): il testo che
+// accompagna una chiamata a strumento è un passo intermedio, non la risposta.
 const kimiAnswer = (stdout: string, list = events(stdout)) => {
 	let last = '';
 	for (const event of list) {
-		const text = event?.role === 'assistant' ? eventText(event.content) : '';
+		const text = event?.role === 'assistant' && !(Array.isArray(event.tool_calls) && event.tool_calls.length) ? eventText(event.content) : '';
 		if (text) last = text;
 	}
 	return last;
 };
+// Si uniscono i text_delta dell'ultimo tratto di risposta dopo l'ultimo strumento (step_type «tool» o, in alcune
+// versioni, «tool_call»). Se non ce ne sono, vale la risposta dell'evento finale `result` (`result.response`).
 const agyAnswer = (stdout: string, list = events(stdout)) => {
-	let answer = '';
+	let answer = '', result = '';
 	for (const event of list) {
 		const step = event.step_update;
-		if (step?.step_type === 'tool') answer = '';
+		if (step?.step_type === 'tool' || step?.step_type === 'tool_call') answer = '';
 		else if (step?.step_type === 'agent_response' && typeof step.text_delta === 'string') answer += step.text_delta;
+		else if (typeof event.result?.response === 'string') result = event.result.response;
 	}
-	return eventText(answer);
+	return eventText(answer) || eventText(result);
 };
 
 export const CLI_AGENTS = {
@@ -99,7 +107,9 @@ export const CLI_AGENTS = {
 	},
 	opencode: {
 		command: 'opencode',
-		buildArgs: (prompt, { model, cwd, promptFile }) => ['run', '--pure', '--format', 'json', '--agent', 'vox', '--dir', cwd, ...modelArgs(model, '-m'), ...(promptFile ? ['-f', promptFile] : []), '--', promptFile ? 'Segui le istruzioni allegate.' : prompt],
+		// 2.x (@opencode/cli) non ha --pure né --dir: la cartella è PWD (la imposta runCliAgent) e --standalone avvia un server
+		// privato che eredita l'ambiente con la configurazione di Vox, invece di usare il servizio in background già avviato.
+		buildArgs: (prompt, { model, cwd, promptFile, variant }) => ['run', ...(variant === 'opencode2' ? ['--standalone'] : ['--pure']), '--format', 'json', '--agent', 'vox', ...(variant === 'opencode2' ? [] : ['--dir', cwd]), ...modelArgs(model, '-m'), ...(promptFile ? ['-f', promptFile] : []), '--', promptFile ? 'Segui le istruzioni allegate.' : prompt],
 		parseOutput: opencodeAnswer,
 	},
 	kimi: {
@@ -117,11 +127,37 @@ export const CLI_AGENTS = {
 export type CliAgentName = keyof typeof CLI_AGENTS;
 export const isCliAgentName = (agent: string): agent is CliAgentName => Object.prototype.hasOwnProperty.call(CLI_AGENTS, agent);
 
-const where = (command: string): Promise<string[]> => new Promise(resolvePaths => {
-	execFile(process.platform === 'win32' ? 'where.exe' : 'which', [command], { windowsHide: true, timeout: 5000 }, (error, stdout) => {
-		resolvePaths(error ? [] : stdout.trim().split(/\r?\n/).filter(Boolean));
-	});
-});
+// Cerca il comando nelle cartelle del PATH, come where.exe e which ma senza avviare processi. where.exe scrive i percorsi
+// nella code page OEM della console, non in UTF-8: un percorso con lettere accentate (C:\Users\Niccolò\AppData\...)
+// arriverebbe rovinato e la CLI risulterebbe non trovata; inoltre where.exe cerca prima nella cartella corrente.
+// Le cartelle relative del PATH si ignorano. Su Windows si provano il nome e le estensioni di PATHEXT (come where.exe,
+// che elenca anche il file senza estensione: il chiamante lo scarta), sugli altri sistemi solo i file eseguibili.
+// Oltre 5 secondi (per esempio una cartella di rete irraggiungibile nel PATH) la ricerca si chiude con i file già
+// trovati nelle altre cartelle, nell'ordine del PATH: una cartella che non risponde non nasconde le CLI delle altre.
+// Le estensioni di PATHEXT sono scritte in maiuscolo (.EXE) e i file quasi sempre in minuscolo (node.exe): si usano in
+// minuscolo, così il percorso trovato ha il nome che il file ha di solito sul disco, come lo scriveva where.exe.
+const WHERE_TIMEOUT_MS = 5000;
+const where = (command: string): Promise<string[]> => {
+	if (!command || /[\\/]/.test(command)) return Promise.resolve([]);
+	const windows = process.platform === 'win32';
+	const extensions = windows ? ['', ...new Set((process.env.PATHEXT || '.COM;.EXE;.BAT;.CMD').split(';').map(ext => ext.trim().toLowerCase()).filter(ext => /^\.[^.\\/]+$/.test(ext)))] : [''];
+	const dirs = [...new Set((process.env.PATH || '').split(delimiter).map(dir => dir.trim().replace(/^"(.*)"$/, '$1')).filter(dir => dir && isAbsolute(dir)))];
+	const usable = async (file: string) => {
+		try {
+			if ((await stat(file)).isDirectory()) return false;
+			if (!windows) await access(file, fsConstants.X_OK);
+			return true;
+		}
+		// Gli alias di esecuzione di Windows (WindowsApps) possono non dare stat: basta che il file sia accessibile.
+		catch { if (!windows) return false; try { await access(file); return true; } catch { return false; } }
+	};
+	const files = dirs.flatMap(dir => extensions.map(ext => join(dir, command + ext)));
+	const found: (string | undefined)[] = new Array(files.length);
+	const list = () => found.filter((file): file is string => !!file);
+	const search = Promise.all(files.map(async (file, index) => { if (await usable(file)) found[index] = file; })).then(list);
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	return Promise.race([search, new Promise<string[]>(resolvePartial => { timer = setTimeout(() => resolvePartial(list()), WHERE_TIMEOUT_MS); })]).finally(() => clearTimeout(timer));
+};
 
 // Cartelle in cui gli installer ufficiali mettono le CLI su Windows, anche quando non le aggiungono al PATH (devin con
 // static.devin.ai/cli/setup.ps1) o quando Vox è partito prima che il PATH cambiasse: si guardano solo se il PATH non
@@ -220,7 +256,9 @@ const shimCommands = (line: string, depth: number, labels: ReadonlySet<string>, 
 		let match: RegExpExecArray | null;
 		while ((match = separators.exec(plain)) && match[0] === ')' && depth === 0) { /* Fuori da un blocco ) è un carattere. */ }
 		const command = line.slice(offset, match ? match.index : plain.length).trim();
-		if (/^rem\b/i.test(command)) return { commands, depth, rem: true };
+		// «rem» seguito da «.», «\», «/» o «:» non è un commento (provato su cmd.exe: «rem\..\x.exe» avvia x.exe, e
+		// dopo «rem.» un & esegue il comando che segue): resta un comando come gli altri, da giudicare.
+		if (/^rem(?![.\\/:])\b/i.test(command)) return { commands, depth, rem: true };
 		if (command.startsWith(':')) return { commands, depth, rem: false };
 		if (/^for\b/i.test(command)) conditional = true;
 		if (command && !stopped) commands.push({ command, separator, conditional });
@@ -432,6 +470,8 @@ const cliCommandAt = async (path: string): Promise<{ command: string; args: stri
 // Nessuna shell: gli shim npm .cmd sono risolti al loro entry point JavaScript.
 // Gli altri batch vengono rifiutati: cmd.exe non preserva in sicurezza prompt arbitrari.
 export const resolveCliCommand = async (command: string): Promise<{ command: string; args: string[] }> => {
+	// «Copia come percorso» di Esplora file aggiunge le virgolette: "C:\Program Files\...\codex.exe".
+	command = command.trim().replace(/^"(.+)"$/, '$1').trim();
 	// Prima i risultati del PATH; le cartelle di installazione note si leggono solo se nessuno di quelli va bene.
 	const sources = isAbsolute(command) ? [async () => [command]] : [() => where(command), () => knownCliPaths(command)];
 	const tried = new Set<string>();
@@ -456,6 +496,62 @@ export const listCliAgents = async (commands: Partial<Record<`${CliAgentName}Com
 	}));
 	return found.filter((agent): agent is CliAgentName => agent !== null);
 };
+
+// Primi `limit` byte di un file regolare; su POSIX l'apertura non bloccante evita di fermarsi su una pipe.
+const readHead = async (file: string, limit: number): Promise<Buffer> => {
+	const handle = await open(file, fsConstants.O_RDONLY | (fsConstants.O_NONBLOCK ?? 0));
+	try {
+		if (!(await handle.stat()).isFile()) return Buffer.alloc(0);
+		const buffer = Buffer.alloc(limit);
+		let total = 0;
+		while (total < limit) {
+			const { bytesRead } = await handle.read(buffer, total, limit - total, total);
+			if (bytesRead === 0) break;
+			total += bytesRead;
+		}
+		return buffer.subarray(0, total);
+	} finally { await handle.close(); }
+};
+
+// Il package.json più vicino sopra il file vero del comando (bin/opencode.exe, dist/main.mjs), al massimo tre cartelle
+// sopra: nome e versione del pacchetto npm a cui appartiene. Un package.json illeggibile o senza nome non identifica nulla.
+const npmPackageOf = async (file: string): Promise<{ name: string; version: string } | undefined> => {
+	let dir = dirname(file);
+	for (let level = 0; level < 3; level++) {
+		try {
+			const info = JSON.parse((await readHead(join(dir, 'package.json'), 64 * 1024)).toString('utf8'));
+			return typeof info?.name === 'string' && typeof info.version === 'string' ? { name: info.name, version: info.version } : undefined;
+		} catch (error) { if ((error as NodeJS.ErrnoException)?.code !== 'ENOENT') return undefined; }
+		const parent = dirname(dir);
+		if (parent === dir) break;
+		dir = parent;
+	}
+	return undefined;
+};
+
+// Riconosce la CLI dai file installati, senza avviarla. Si segue il percorso vero (realpath): il comando nel PATH è di
+// solito un collegamento dentro node_modules (su Windows resolveCliCommand ha già risolto lo shim npm all'.exe o allo
+// script). OpenCode: @opencode/cli (o un futuro opencode-ai 2.x) è la 2.x; altrimenti, anche se non si riconosce nulla
+// (Homebrew, script di installazione), valgono i flag di opencode-ai 1.x. Kimi: fuori dal pacchetto npm di Kimi Code, un
+// file che nei primi byte nomina «kimi_cli» (lo script Python con shebang, o il launcher .exe di pip/uv con lo script in
+// coda) è la vecchia kimi-cli in Python: lo stesso controllo che fa l'installazione di Kimi Code
+// (apps/kimi-code/scripts/postinstall/migrate.mjs, 4 KiB su POSIX e 256 KiB su Windows).
+export const detectCliVariant = async (agent: string, executable: { command: string; args: string[] }): Promise<CliVariant | undefined> => {
+	if (agent !== 'opencode' && agent !== 'kimi') return undefined;
+	try {
+		// Lo script è l'ultimo argomento: prima possono esserci le opzioni di Node passate dallo shim (--no-warnings).
+		const file = await realpath(executable.args[executable.args.length - 1] ?? executable.command);
+		const info = await npmPackageOf(file);
+		if (agent === 'opencode') return info && (info.name === '@opencode/cli' || (info.name === 'opencode-ai' && Number.parseInt(info.version, 10) >= 2)) ? 'opencode2' : undefined;
+		if (info?.name === '@moonshot-ai/kimi-code') return undefined;
+		const head = await readHead(file, process.platform === 'win32' ? 256 * 1024 : 4096);
+		return head.toString('latin1').includes('kimi_cli') ? 'kimiPython' : undefined;
+	} catch { return undefined; }
+};
+
+// Errore di un flag che la CLI non conosce (effect/cli, commander, click/typer, clap): la versione installata può non
+// essere quella per cui Vox costruisce gli argomenti.
+const UNKNOWN_OPTION = /unrecogni[sz]ed (?:flag|option|argument)|unknown (?:option|flag|argument)|no such option|unexpected argument/i;
 
 // Modelli che la CLI elenca per l'account dell'utente, da proporre nel sottomenu. Per ora solo codex, che tiene l'elenco
 // in models_cache.json (in CODEX_HOME o in ~/.codex): si prendono i modelli visibili ("list") in ordine di priorità
@@ -635,6 +731,10 @@ export async function runCliAgent({ agent, model, prompt, cwd: workspaceFolder, 
 	const aborted = () => new Error(t("CLI request canceled."));
 	if (signal?.aborted) throw aborted();
 	const executable = await resolveCliCommand(command?.trim() || CLI_AGENTS[agent].command);
+	const variant = await detectCliVariant(agent, executable);
+	// La kimi-cli in Python (archiviata) con --print approva da sola ogni strumento e aggiunge quelli di MCP e plugin a quelli
+	// del profilo, che inoltre deve essere YAML: non si può limitare alla lettura, quindi non si avvia.
+	if (variant === 'kimiPython') throw new Error(t("The installed kimi command is the old Python Kimi CLI (kimi-cli), which is archived and not supported: Vox cannot limit its tools. Install Kimi Code (npm install -g @moonshot-ai/kimi-code) or set the path of its kimi command in Settings."));
 	const env: NodeJS.ProcessEnv = { ...process.env, KIMI_CODE_NO_AUTO_UPDATE: '1' };
 	// Solo se manca un node di sistema si usa l'eseguibile dell'app (Electron), che per fare da Node vuole questa variabile.
 	if (executable.command === process.execPath) env.ELECTRON_RUN_AS_NODE = '1';
@@ -653,6 +753,20 @@ export async function runCliAgent({ agent, model, prompt, cwd: workspaceFolder, 
 				OPENCODE_CONFIG_CONTENT: JSON.stringify({ autoupdate: false, share: 'disabled', agent: { vox: { description: 'Vox', mode: 'primary', permission: { '*': 'deny', read: { '*': 'allow', '*.env': 'deny', '*.env.*': 'deny' }, glob: 'allow', grep: 'allow', list: 'allow', ...(write ? { edit: 'allow', write: 'allow' } : {}) } } } }),
 				OPENCODE_DISABLE_PROJECT_CONFIG: '1', OPENCODE_DISABLE_ALTRA_CODE: '1', OPENCODE_DISABLE_AUTOUPDATE: '1', OPENCODE_DISABLE_SHARE: '1', OPENCODE_DISABLE_LSP_DOWNLOAD: '1',
 			});
+			// 2.x: regole native (l'ultima che corrisponde vale, e un divieto della configurazione non si supera con approvazioni
+			// salvate né con l'hook permission.evaluate dei plugin); un'azione negata per intero toglie anche lo strumento (shell,
+			// web, MCP, subagenti, Code Mode). Le letture fuori dalla cartella chiedono anche external_directory, negato da «*». Niente formattatori
+			// né LSP dopo le modifiche: sono comandi esterni. OPENCODE_CONFIG_PROJECT_DISABLE ha la precedenza sull'altra
+			// variabile, quindi si impostano tutte e due. La cartella di lavoro di `run` è PWD, poi la cartella corrente.
+			if (variant === 'opencode2') Object.assign(env, {
+				OPENCODE_CONFIG_CONTENT: JSON.stringify({ update: 'disable', share: 'disabled', formatter: false, lsp: false, agents: { vox: { description: 'Vox', mode: 'primary', permissions: [
+					{ action: '*', resource: '*', effect: 'deny' },
+					{ action: 'read', resource: '*', effect: 'allow' }, { action: 'read', resource: '*.env', effect: 'deny' }, { action: 'read', resource: '*.env.*', effect: 'deny' },
+					{ action: 'glob', resource: '*', effect: 'allow' }, { action: 'grep', resource: '*', effect: 'allow' },
+					...(write ? [{ action: 'edit', resource: '*', effect: 'allow' }] : []),
+				] } } }),
+				OPENCODE_CONFIG_PROJECT_DISABLE: '1', PWD: cwd,
+			});
 		}
 		const policy = `Opera solo nella cartella ${cwd}. Non aprire file .env, chiavi private o credenziali. Non usare strumenti MCP o web. ${write ? 'Modifica file solo nella cartella di lavoro.' : 'Leggi soltanto: non modificare file.'} Non eseguire comandi di terminale. Usa i tuoi strumenti; rispondi con testo, senza chiamate a strumenti Vox.\n\n`;
 		const fullPrompt = policy + (agent === 'agy' ? 'Never run terminal commands: use only your file viewing, directory listing and search tools.\n\n' : '') + prompt;
@@ -664,7 +778,7 @@ export async function runCliAgent({ agent, model, prompt, cwd: workspaceFolder, 
 			promptFile = join(profileDir, 'prompt.md');
 			await writeFile(promptFile, fullPrompt, { encoding: 'utf8', mode: 0o600 });
 		}
-		const args = [...executable.args, ...CLI_AGENTS[agent].buildArgs(fullPrompt, { model, cwd, write, profile, stdin, promptFile })];
+		const args = [...executable.args, ...CLI_AGENTS[agent].buildArgs(fullPrompt, { model, cwd, write, profile, stdin, promptFile, variant })];
 		// Margine per quoting, percorso eseguibile e terminatore rispetto al limite CreateProcess.
 		const commandLength = executable.command.length + args.reduce((length, arg) => length + arg.length + (arg.match(/[\\"]/g)?.length ?? 0) + 3, 1);
 		if (commandLength > 30000) throw new Error(t("CLI prompt or arguments too long for {0} (Windows limit). Reduce history or choose a CLI with stdin/file input.", agent));
@@ -676,8 +790,9 @@ export async function runCliAgent({ agent, model, prompt, cwd: workspaceFolder, 
 			let stdout = '', outputLength = 0, finished = false;
 			const text = () => stripAnsi(stdout.replace(ANSI_TAIL, ''));
 			const structured = agent === 'codex' || agent === 'opencode' || agent === 'kimi' || agent === 'agy';
-			let stopError: Error | undefined;
+			let stopError: Error | undefined, stdinFailed = false;
 			let shownTimer: ReturnType<typeof setTimeout> | undefined, shownAt = -Infinity, shown = '';
+			let exitTimer: ReturnType<typeof setTimeout> | undefined;
 			const show = (update: string) => { if (update !== shown) { shown = update; onText(update); } };
 			// Ogni aggiornamento di una CLI a testo è già oscurato: allo Stop la chat salva l'ultimo ricevuto (quelli dopo si
 			// perdono). Durante lo streaming manca l'ultima parola, che può essere un token o il nome di una chiave spezzati
@@ -724,8 +839,10 @@ export async function runCliAgent({ agent, model, prompt, cwd: workspaceFolder, 
 				if (!child.pid) { finish(error); return; }
 				if (process.platform === 'win32') {
 					execFile('taskkill.exe', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true, timeout: 5000 }, killError => {
-						const result = killError ? new Error(t("{0} Unable to terminate the process tree: check taskkill permissions.", error.message)) : error;
-						if (child.exitCode !== null || child.signalCode !== null) { finish(result); return; }
+						// Se la CLI è già uscita da sola, taskkill fallisce perché il processo non c'è più: non è un problema di permessi.
+						const exited = child.exitCode !== null || child.signalCode !== null;
+						const result = killError && !exited ? new Error(t("{0} Unable to terminate the process tree: check taskkill permissions.", error.message)) : error;
+						if (exited) { finish(result); return; }
 						child.once('close', () => finish(result));
 						child.kill();
 					});
@@ -753,15 +870,29 @@ export async function runCliAgent({ agent, model, prompt, cwd: workspaceFolder, 
 				stderrAll += chunk;
 				if (stderrAll.length > 1024 * 1024) { stderrAll = ''; stderrOverflow = true; }
 			});
+			// Un discendente della CLI (un server, un processo staccato, un albero che taskkill non ha chiuso) può tenere aperti
+			// stdout e stderr anche dopo l'uscita: 'close' non arriverebbe mai e la richiesta resterebbe appesa, anche dopo un
+			// timeout o un annullamento. Poco dopo l'uscita si chiudono i flussi; quello che il discendente scrive dopo si perde.
+			// Se i flussi si chiudono da soli ('close'), l'attesa si annulla: non resta un timer con la richiesta già finita.
+			// Anche stdin: con un prompt lungo non ancora scritto per intero resterebbe aperto come gli altri due.
+			child.once('exit', () => { exitTimer = setTimeout(() => { child.stdin?.destroy(); child.stdout?.destroy(); child.stderr?.destroy(); }, 2000); });
 			child.on('error', () => finish(new Error(t("Unable to start CLI. Check path and installation."))));
 			child.on('close', code => {
+				clearTimeout(exitTimer);
 				if (finished) return;
 				if (stopError) { if (process.platform !== 'win32') finish(stopError); return; }
-				if (code !== 0) {
+				// L'errore di scrittura su stdin può arrivare dopo 'close': conta anche un prompt non scritto per intero.
+				if (code !== 0 || stdinFailed || (stdin && !child.stdin!.writableFinished)) {
+					if (code === 0) { finish(new Error(t("Unable to send prompt to CLI via stdin."))); return; }
 					// Il testo già mostrato da una CLI a testo resta nella chat come risposta: se la CLI fallisce (spesso scrive
 					// lì la causa), si sostituisce con la versione intera oscurata, così nella cronologia non restano segreti.
 					if (!structured && stdout) show(redactSecrets(text().trim()));
-					finish(new Error(describeCliFailure(agent, stderrAll, stdout, structured ? jsonFailure(stdout) : NO_JSON_FAILURE))); return;
+					const described = describeCliFailure(agent, stderrAll, stdout, structured ? jsonFailure(stdout) : NO_JSON_FAILURE);
+					// Un flag sconosciuto (scritto su stderr) indica una versione diversa da quella attesa: si aggiunge come procedere.
+					const hint = !UNKNOWN_OPTION.test(stripAnsi(stderrAll)) ? '' : agent === 'opencode' && !variant
+						? t("Vox could not recognize the installed OpenCode version and used the options of opencode-ai 1.x: if you have OpenCode 2.x, install it with npm (@opencode/cli) or set the path of the command installed by npm in Settings.")
+						: t("The installed {0} may not support the options used by Vox: check its version in the CLI AI documentation.", agent);
+					finish(new Error(hint ? `${described} ${hint}` : described)); return;
 				}
 				// Gli eventi JSON si leggono una volta sola, per la risposta e per gli errori.
 				const list = structured ? events(stdout) : undefined;
@@ -776,12 +907,16 @@ export async function runCliAgent({ agent, model, prompt, cwd: workspaceFolder, 
 				finish(undefined, answer);
 			});
 			if (stdin) {
-				child.stdin!.on('error', () => stop(new Error(t("Unable to send prompt to CLI via stdin."))));
+				// Una CLI che esce subito (login mancante, flag sconosciuto) chiude stdin prima di leggerlo: l'EPIPE che segue non
+				// deve nascondere la causa vera, che si legge all'uscita. Con codice 0 il prompt non è arrivato per intero.
+				child.stdin!.on('error', () => { stdinFailed = true; });
 				child.stdin!.end(fullPrompt, 'utf8');
 			}
 			if (signal?.aborted) abort();
 		});
 	} finally {
-		if (profileDir) await rm(profileDir, { recursive: true, force: true });
+		// Su Windows un file appena scritto può restare aperto per poco (antivirus, indicizzazione, un discendente della
+		// CLI): si riprova, e una pulizia non riuscita non cambia l'esito della richiesta né nasconde la risposta.
+		if (profileDir) await rm(profileDir, { recursive: true, force: true, maxRetries: 3 }).catch(() => { });
 	}
 }
