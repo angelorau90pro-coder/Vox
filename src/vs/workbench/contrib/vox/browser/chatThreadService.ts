@@ -363,6 +363,7 @@ class ChatThreadService extends Disposable implements IChatThreadService {
 	}
 	private readonly _cliWritePending = new Map<string, Promise<boolean>>()
 	private readonly _agentRunSeq = new Map<string, number>() // numero dell'ultima esecuzione dell'agente per chat
+	private readonly _abortSeq = new Map<string, number>() // quante volte si è premuto «Ferma» con qualcosa in corso, per chat
 
 	// used in checkpointing
 	// private readonly _userModifiedFilesToCheckInCheckpoints = new LRUCache<string, null>(50)
@@ -644,6 +645,8 @@ class ChatThreadService extends Disposable implements IChatThreadService {
 		if (!thread) return // should never happen
 		// VOX: niente in corso, niente da fermare (prima si aggiungeva comunque un checkpoint in fondo alla chat)
 		if (!this.streamState[threadId]?.isRunning) return
+		// lo strumento in corso lo vede anche se non ha ancora dato modo di interromperlo (vedi _runToolCall)
+		this._abortSeq.set(threadId, (this._abortSeq.get(threadId) ?? 0) + 1)
 
 		// add assistant message
 		if (this.streamState[threadId]?.isRunning === 'LLM') {
@@ -825,6 +828,12 @@ class ChatThreadService extends Disposable implements IChatThreadService {
 
 
 		let interrupted = false
+		// VOX: «Ferma» premuto mentre lo strumento si sta ancora preparando (`callTool` non ha ancora dato modo di
+		// interromperlo): abortRunning resta in attesa che la preparazione finisca, quindi nessuna nuova esecuzione parte
+		// mentre lo strumento scrive. Se però la preparazione falliva, qui non risultava nessuna interruzione: l'errore
+		// finiva in chat dopo il checkpoint e si chiedeva un'altra risposta al modello, come se nessuno avesse fermato nulla.
+		const abortsAtStart = this._abortSeq.get(threadId) ?? 0
+		const stopped = () => interrupted || (this._abortSeq.get(threadId) ?? 0) !== abortsAtStart
 		let resolveInterruptor: (r: () => void) => void = () => { }
 		const interruptorPromise = new Promise<() => void>(res => { resolveInterruptor = res })
 		try {
@@ -855,11 +864,11 @@ class ChatThreadService extends Disposable implements IChatThreadService {
 				})).result
 			}
 
-			if (interrupted) { return { interrupted: true } } // the tool result is added where we interrupt, not here
+			if (stopped()) { return { interrupted: true } } // the tool result is added where we interrupt, not here
 		}
 		catch (error) {
 			resolveInterruptor(() => { }) // resolve for the sake of it
-			if (interrupted) { return { interrupted: true } } // the tool result is added where we interrupt, not here
+			if (stopped()) { return { interrupted: true } } // the tool result is added where we interrupt, not here
 
 			const errorMessage = getErrorMessage(error)
 			this._updateLatestTool(threadId, { role: 'tool', type: 'tool_error', params: toolParams, result: errorMessage, name: toolName, content: errorMessage, id: toolId, rawParams: opts.unvalidatedToolParams, mcpServerName })

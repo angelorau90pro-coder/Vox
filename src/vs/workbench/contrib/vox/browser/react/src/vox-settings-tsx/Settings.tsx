@@ -1015,7 +1015,7 @@ const MCPServerComponent = ({ name, server }: { name: string, server: MCPServer 
 				<VoxSwitch
 					value={isOn ?? false}
 					size='xs'
-					disabled={server.status === 'error'}
+					// VOX: anche con il server in errore: l'utente deve poterlo spegnere, e riaccenderlo per riprovare
 					onChange={() => mcpService.toggleServerIsOn(name, !isOn)}
 					ariaLabel={name}
 				/>

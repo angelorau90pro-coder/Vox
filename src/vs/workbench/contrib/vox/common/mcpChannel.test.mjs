@@ -230,7 +230,7 @@ await new McpServer({ name: 'vuoto', version: '1.0.0' }).connect(new StdioServer
 });
 
 test('servizio: senza conferma del canale i server non restano «in caricamento»', () => {
-	assert.match(serviceSource, /\.then\(done => \{ if \(done !== true\) this\._failLoading\(Object\.keys\(newConfigFileJSON\.mcpServers\)\) \}\)/);
+	assert.match(serviceSource, /\.then\(done => \{\r?\n(\t+[^\n]*\r?\n)?\t+if \(done !== true\) \{ this\._failLoading\(Object\.keys\(newConfigFileJSON\.mcpServers\)\); return \}/);
 	assert.match(serviceSource, /if \(done !== true\) this\._failLoading\(\[serverName\]\)/);
 	assert.match(serviceSource, /if \(this\.state\.mcpServerOfName\[serverName\]\?\.status !== 'loading'\) continue/);
 });
@@ -238,7 +238,8 @@ test('servizio: senza conferma del canale i server non restano «in caricamento�
 test('servizio: un server spento dall\'utente resta spento al riavvio (la scelta salvata non si riscrive)', () => {
 	// A ogni avvio la finestra parte senza server, quindi tutti quelli di mcp.json risultano «aggiunti»: solo chi non ha
 	// ancora una scelta salvata riceve «acceso». Stessa logica del servizio, provata sui tre casi.
-	const line = serviceSource.match(/for \(const name of addedServerNames\) \{ (if \(!savedUserStateOfName\[name\]\) addedUserStateOfName\[name\] = \{ isOn: true \}) \}/);
+	// (vale per tutti i server di mcp.json, anche quelli che risultano «aggiornati»)
+	const line = serviceSource.match(/for \(const name of newConfigFileNames\) \{ (if \(!savedUserStateOfName\[name\]\) addedUserStateOfName\[name\] = \{ isOn: true \}) \}/);
 	assert.ok(line, 'forma di _refreshMCPServers cambiata: aggiornare il test');
 	assert.match(serviceSource, /const savedUserStateOfName = this\.voxSettingsService\.state\.mcpUserStateOfName\r?\n/);
 	const added = new Function('addedServerNames', 'savedUserStateOfName', `const addedUserStateOfName = {}; for (const name of addedServerNames) { ${line[1]} } return addedUserStateOfName;`);
@@ -361,4 +362,148 @@ test('canale: interruttore premuto due volte durante l\'aggiornamento: vale l\'u
 	} finally {
 		await channel.call(null, 'closeAllMCPServers');
 	}
+});
+
+test('servizio: un server tolto da mcp.json mentre si riavvia risulta fra i tolti', async () => {
+	// Mentre un server si riavvia il canale lo toglie per un attimo dall'elenco della finestra: tolto da mcp.json proprio
+	// allora, non risultava fra i «tolti» e il riavvio in corso lo rimetteva acceso. Il metodo vero, con il resto finto.
+	const start = serviceSource.indexOf('\t// VOX: le letture di mcp.json vanno in fila');
+	const end = serviceSource.indexOf('\t// VOX: il processo principale non ha confermato', start);
+	assert.ok(start > 0 && end > start, 'forma di _refreshMCPServers cambiata: aggiornare il test');
+	const S = new Function(`${stripTypeScriptTypes(`class S {\n${serviceSource.slice(start, end)}\n}`)}\nreturn S;`)();
+	const svc = new S(), calls = [];
+	let config = { mcpServers: { srv: { command: 'x' }, altro: { command: 'y' } } };
+	Object.assign(svc, {
+		state: { mcpServerOfName: {} }, _lastConfigFileNames: [], _pendingConfigFileNames: new Map(), _refreshSeq: 0, _confirmedRefreshSeq: 0, _refreshQueue: Promise.resolve(),
+		_setHasError() { }, _failLoading() { }, _parseMCPConfigFile: async () => config,
+		_setMCPServerState(name, server) { if (server) this.state.mcpServerOfName[name] = server; else delete this.state.mcpServerOfName[name]; },
+		voxSettingsService: { state: { mcpUserStateOfName: {} }, addMCPUserStateOfNames: async () => { }, removeMCPUserStateOfNames: async () => { } },
+		channel: { call: (command, params) => { calls.push(params); return held ? new Promise(r => held.push(() => r(true))) : Promise.resolve(confirmed); } },
+	});
+	let confirmed = true, held;
+	const refresh = async () => { await svc._refreshMCPServers(); await new Promise(r => setTimeout(r, 0)); };
+	const lists = () => { const { addedServerNames, removedServerNames, updatedServerNames } = calls.at(-1); return { addedServerNames, removedServerNames, updatedServerNames }; };
+	await refresh();
+	assert.deepEqual(lists(), { addedServerNames: ['srv', 'altro'], removedServerNames: [], updatedServerNames: [] });
+	// «srv» si sta riavviando: il canale ha mandato la cancellazione e la finestra non lo ha più in elenco
+	svc._setMCPServerState('srv', undefined);
+	config = { mcpServers: { altro: { command: 'y' } } };
+	// il canale non conferma (errore, canale chiuso): la rimozione si richiede di nuovo alla lettura dopo
+	confirmed = undefined;
+	await refresh();
+	assert.deepEqual(lists(), { addedServerNames: [], removedServerNames: ['srv'], updatedServerNames: ['altro'] });
+	confirmed = true;
+	await refresh();
+	assert.deepEqual(lists(), { addedServerNames: [], removedServerNames: ['srv'], updatedServerNames: ['altro'] });
+	// e non resta «tolto» per sempre: un mcp.json che non lo nomina più non lo segnala di nuovo
+	await refresh();
+	assert.deepEqual(lists(), { addedServerNames: [], removedServerNames: [], updatedServerNames: ['altro'] });
+	// rimesso mentre non è in elenco: è un'aggiunta
+	config = { mcpServers: { srv: { command: 'x' }, altro: { command: 'y' } } };
+	await refresh();
+	assert.deepEqual(lists(), { addedServerNames: ['srv'], removedServerNames: [], updatedServerNames: ['altro'] });
+	// letture sovrapposte: «nuovo» aggiunto, poi tolto mentre si avvia e prima che il canale confermi l'aggiunta
+	held = [];
+	config = { mcpServers: { srv: { command: 'x' }, altro: { command: 'y' }, nuovo: { command: 'z' } } };
+	await refresh();
+	assert.deepEqual(lists().addedServerNames, ['nuovo']);
+	svc._setMCPServerState('nuovo', undefined); // il canale lo sta riavviando: per la finestra non è in elenco
+	config = { mcpServers: { srv: { command: 'x' }, altro: { command: 'y' } } };
+	await refresh();
+	assert.deepEqual(lists().removedServerNames, ['nuovo'], 'tolto prima della conferma: deve risultare fra i tolti');
+	// le conferme arrivano al contrario: quella vecchia (con «nuovo») non riporta indietro l'elenco
+	const [confirmAdd, confirmRemove] = held; held = undefined;
+	confirmRemove(); await new Promise(r => setTimeout(r, 0));
+	confirmAdd(); await new Promise(r => setTimeout(r, 0));
+	assert.deepEqual(svc._lastConfigFileNames, ['srv', 'altro']);
+	assert.equal(svc._pendingConfigFileNames.size, 0);
+	await refresh();
+	assert.deepEqual(lists(), { addedServerNames: [], removedServerNames: [], updatedServerNames: ['srv', 'altro'] });
+	// due salvataggi ravvicinati: la lettura vecchia finisce di leggere dopo che è partita quella nuova. Non arriva al canale
+	// e non tocca le scelte salvate (prima poteva cancellare la scelta «spento» di un server ancora in mcp.json)
+	let releaseOld;
+	const oldConfig = { mcpServers: { vecchio: { command: 'v' } } }, newConfig = { mcpServers: { srv: { command: 'x' }, altro: { command: 'y' } } };
+	const removedChoices = [];
+	svc.voxSettingsService.removeMCPUserStateOfNames = async names => { removedChoices.push(...names); };
+	svc._parseMCPConfigFile = () => new Promise(r => { releaseOld = () => r(oldConfig); });
+	const oldRead = svc._refreshMCPServers();
+	await new Promise(r => setTimeout(r, 0));
+	svc._parseMCPConfigFile = async () => newConfig;
+	const sent = calls.length;
+	const newRead = svc._refreshMCPServers();
+	releaseOld(); await oldRead; await newRead; await new Promise(r => setTimeout(r, 0));
+	assert.equal(calls.length, sent + 1, 'la lettura superata è arrivata al canale');
+	assert.deepEqual(calls.at(-1).mcpConfigFileJSON, newConfig);
+	assert.equal(svc.state.mcpServerOfName.vecchio, undefined, 'la lettura superata ha messo in caricamento i suoi server');
+	assert.deepEqual(removedChoices, [], 'la lettura superata ha cancellato delle scelte salvate');
+	// la lettura nuova arriva mentre la vecchia sta scrivendo le scelte: la vecchia non cancella la scelta «spento» di un
+	// server che la nuova ha ancora (prima la cancellava, e la nuova lo riaccendeva)
+	{
+		const choices = { srv: { isOn: false } };
+		svc.voxSettingsService.state.mcpUserStateOfName = choices;
+		let releaseAdd;
+		svc.voxSettingsService.addMCPUserStateOfNames = s => { Object.assign(choices, s); return new Promise(r => { releaseAdd = r; }); };
+		svc.voxSettingsService.removeMCPUserStateOfNames = async names => { for (const n of names) delete choices[n]; };
+		svc._parseMCPConfigFile = async () => ({ mcpServers: { altro: { command: 'y' } } }); // senza «srv»
+		const oldWrite = svc._refreshMCPServers();
+		await new Promise(r => setTimeout(r, 0));
+		assert.equal(typeof releaseAdd, 'function', 'la lettura vecchia non è arrivata alle scelte');
+		svc._parseMCPConfigFile = async () => newConfig; // «srv» c'è ancora
+		const newWrite = svc._refreshMCPServers();
+		const add = releaseAdd; svc.voxSettingsService.addMCPUserStateOfNames = async s => { Object.assign(choices, s); };
+		add(); await oldWrite; await newWrite; await new Promise(r => setTimeout(r, 0));
+		assert.deepEqual(choices.srv, { isOn: false }, 'la lettura superata ha cancellato la scelta «spento»');
+		assert.equal(calls.at(-1).userStateOfName.srv.isOn, false);
+		svc.voxSettingsService.removeMCPUserStateOfNames = async names => { removedChoices.push(...names); };
+	}
+	// in fila: una lettura che fallisce non blocca quelle dopo
+	svc._parseMCPConfigFile = async () => { throw new Error('rotta'); };
+	await assert.rejects(svc._refreshMCPServers(), /rotta/);
+	svc._parseMCPConfigFile = async () => newConfig;
+	await refresh();
+	assert.equal(calls.length, sent + 3);
+	svc._parseMCPConfigFile = async () => config;
+	// un server di mcp.json senza scelta salvata la riceve anche se risulta «aggiornato» (lettura vecchia ancora in attesa)
+	const saved = [];
+	svc.voxSettingsService.addMCPUserStateOfNames = async s => { saved.push(s); };
+	svc.voxSettingsService.state.mcpUserStateOfName = { srv: { isOn: false } };
+	await refresh();
+	assert.deepEqual(saved.at(-1), { altro: { isOn: true } });
+});
+
+test('canale: interruttore premuto dopo la fine dell\'aggiornamento corrente, mentre uno superato sta ancora finendo: la scelta si applica', { timeout: 60_000 }, async () => {
+	const channel = new MCPChannel();
+	const events = serverEvents(channel);
+	// il primo avvio resta fermo (superato) finché la prova non lo sblocca, mentre l'aggiornamento successivo finisce
+	const gate = join(work, 'lento.via');
+	const slow = pidServer('lento', `const { existsSync } = await import('node:fs'); while (!existsSync(${JSON.stringify(gate)})) await new Promise(r => setTimeout(r, 25)); await import(${JSON.stringify(pathToFileURL(serverScript).href)});`), fast = pidServer('svelto');
+	try {
+		const superseded = channel.call(null, 'refreshMCPServers', refreshParams('srv', slow.script, true, 'added'));
+		assert.equal(await channel.call(null, 'refreshMCPServers', refreshParams('srv', fast.script, true, 'updated')), true);
+		assert.equal(events.at(-1).newServer.status, 'success', JSON.stringify(events.at(-1)));
+		const before = events.length;
+		// la scelta resta in attesa (c'è ancora un aggiornamento in corso): prima veniva buttata alla fine di quello superato
+		// e la finestra, che non riceveva più nessun evento, lasciava il server «in caricamento»
+		let supersededDone = false; void superseded.then(() => { supersededDone = true; });
+		assert.equal(await channel.call(null, 'toggleMCPServer', { serverName: 'srv', isOn: false }), true);
+		assert.equal(supersededDone, false, 'il primo avvio è finito troppo presto: la prova non ha esercitato la scelta in attesa');
+		writeFileSync(gate, '');
+		await superseded;
+		assert.ok(events.length > before, 'nessun evento dopo la scelta: la finestra resterebbe in caricamento');
+		assert.equal(events.at(-1).newServer.status, 'offline', JSON.stringify(events.map(e => [e.event, e.newServer?.status])));
+		for (const pid of [...slow.pids(), ...fast.pids()]) assert.equal(await stopped(pid), true, `il processo ${pid} è rimasto acceso con il server spento`);
+	} finally {
+		writeFileSync(gate, ''); // se un controllo è fallito prima, il primo avvio non resta fermo fino al limite di tempo
+		await channel.call(null, 'closeAllMCPServers');
+	}
+});
+
+test('canale: scelta in attesa applicata alla fine: un server in errore si riprova, la stessa scelta dà comunque un evento, niente con Vox in chiusura', () => {
+	const tail = channelSource.slice(channelSource.indexOf('const wantedIsOn = this._pendingIsOn.get(serverName)\n\t\t\t\t\t\tthis._pendingIsOn.delete(serverName)\n\t\t\t\t\t\tconst info'));
+	assert.ok(tail.length > 100, 'forma della fine di _refreshMCPServers cambiata: aggiornare il test');
+	assert.match(tail, /if \(wantedIsOn !== undefined && info && !this\._closed\) \{/);
+	assert.match(tail, /if \(info\.mcpServer\.status !== \(wantedIsOn \? 'success' : 'offline'\)\) await this\._toggleMCPServer\(serverName, wantedIsOn\)\.catch\(\(\) => \{ \}\)/);
+	assert.match(tail, /else this\.mcpEmitters\.serverEvent\.onUpdate\.fire\(/);
+	// e la chiusura di tutti i server butta le scelte in attesa
+	assert.match(channelSource, /private async _closeAllMCPServers\(\) \{\n\t\t\/\/[^\n]*\n\t\tthis\._pendingIsOn\.clear\(\)/);
 });

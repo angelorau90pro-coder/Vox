@@ -508,15 +508,17 @@ test('editCodeService: dopo un errore a metà modifica niente accettazione autom
 	// L'accettazione è un passo a sé nella cronologia: fatta dopo un errore, l'annullamento che segue toglierebbe solo
 	// quella e nel file resterebbe la modifica arrivata a metà.
 	const src = (await read('../browser/editCodeService.ts')).replaceAll('\r\n', '\n');
-	assert.equal(src.match(/const onDone = \(failed = false\) => \{/g)?.length, 3);
+	assert.equal(src.match(/const onDone = \(failed = false\) => \{/g)?.length, 4);
 	// e niente salvataggio su disco della modifica a metà: l'annullamento rimette a posto solo l'editor
-	assert.equal(src.match(/\n\t+if \(!failed\) onFinishEdit\(\)\n/g)?.length, 3);
-	// i tre `onDone` che possono fallire non salvano più senza quel controllo
+	assert.equal(src.match(/\n\t+if \(!failed\) onFinishEdit\(\)\n/g)?.length, 4);
+	// gli `onDone` che possono fallire non salvano più senza quel controllo
 	for (const part of src.split('const onDone = (failed = false) => {').slice(1)) assert.equal(/\n\t+onFinishEdit\(\)\n/.test(part.slice(0, part.indexOf('const onError = '))), false);
-	assert.equal(src.match(/if \(!failed && this\._settingsService\.state\.globalSettings\.autoAcceptLLMChanges\) \{/g)?.length, 3);
-	assert.equal(src.match(/\t\t\tonDone\(true\)\n\t\t\tthis\._undoHistory\(uri\)/g)?.length, 3);
-	// l'unica accettazione automatica senza quel controllo è quella delle modifiche immediate, che non hanno errori a metà
-	assert.equal(src.match(/if \(this\._settingsService\.state\.globalSettings\.autoAcceptLLMChanges\) \{/g)?.length ?? 0, 1);
+	assert.equal(src.match(/if \(!failed && this\._settingsService\.state\.globalSettings\.autoAcceptLLMChanges\) \{/g)?.length, 4);
+	// l'annullamento avviene anche se la chiusura fallisce, e annulla la voce di quella modifica
+	assert.equal(src.match(/\t\t\ttry \{ onDone\(true\) \}\n\t\t\tfinally \{ this\._undoHistory\(uri, \[historyElt\]\) \}/g)?.length, 3);
+	assert.equal(src.match(/\n\t+onDone\(true\)\n/g)?.length ?? 0, 0);
+	// nessuna accettazione automatica senza quel controllo: anche la riscrittura immediata può fallire in scrittura
+	assert.equal(src.match(/if \(this\._settingsService\.state\.globalSettings\.autoAcceptLLMChanges\) \{/g)?.length ?? 0, 0);
 });
 
 test('chatThreadService: un\'esecuzione superata non tocca lo stato della chat dopo lo strumento approvato né dopo la risposta', async () => {
@@ -527,4 +529,170 @@ test('chatThreadService: un\'esecuzione superata non tocca lo stato della chat d
 	assert.match(agent, /if \(interrupted \|\| !isStillValid\(\)\) return\n\t\t\}/);
 	// dopo l'attesa della risposta: lo stato «LLM» può essere già quello dell'esecuzione nuova
 	assert.match(agent, /const llmRes = await messageIsDonePromise[^\n]*\n\s*\/\/[^\n]*\n\s*if \(this\.streamState\[threadId\]\?\.isRunning !== 'LLM' \|\| !isStillValid\(\)\) \{/);
+});
+
+test('chatThreadService: Ferma durante la preparazione di uno strumento che poi fallisce non lascia errori in chat né fa ripartire il modello', async () => {
+	const src = (await read('../browser/chatThreadService.ts')).replaceAll('\r\n', '\n');
+	// abortRunning lo segna subito, prima di attendere lo strumento (che resta atteso: nessuna esecuzione nuova mentre scrive)
+	const abort = src.slice(src.indexOf('async abortRunning(threadId: string) {'), src.indexOf('private readonly toolErrMsgs'));
+	const mark = abort.indexOf('this._abortSeq.set(threadId, (this._abortSeq.get(threadId) ?? 0) + 1)');
+	assert.ok(mark > abort.indexOf("if (!this.streamState[threadId]?.isRunning) return") && mark < abort.indexOf('const interrupt = await this.streamState[threadId]?.interrupt'));
+	assert.ok(abort.indexOf("if (!this.streamState[threadId]?.isRunning) return") > 0 && abort.indexOf('const interrupt = await this.streamState[threadId]?.interrupt') > 0);
+	// lo strumento lo vede anche senza interruttore registrato, sia quando riesce sia quando fallisce
+	const tool = src.slice(src.indexOf('// 3. call the tool'), src.indexOf('// 4. stringify the result to give to the LLM'));
+	assert.match(tool, /const abortsAtStart = this\._abortSeq\.get\(threadId\) \?\? 0\n\t\tconst stopped = \(\) => interrupted \|\| \(this\._abortSeq\.get\(threadId\) \?\? 0\) !== abortsAtStart\n/);
+	assert.equal(tool.match(/if \(stopped\(\)\) \{ return \{ interrupted: true \} \}/g)?.length, 2);
+	assert.equal(/if \(interrupted\) \{ return/.test(tool), false);
+	const caught = tool.slice(tool.indexOf('catch (error) {'));
+	const guard = caught.indexOf('if (stopped()) { return { interrupted: true } }'), error = caught.indexOf("type: 'tool_error'");
+	assert.ok(guard > 0 && error > guard);
+	// la preparazione resta attesa prima di registrare l'interruttore: «Ferma» non libera la chat mentre lo strumento scrive
+	assert.match(tool, /const \{ result, interruptTool \} = await this\._toolsService\.callTool\[toolName\]\(toolParams as any\)\n\t+const interruptor = \(\) => \{ interrupted = true; interruptTool\?\.\(\) \}\n\t+resolveInterruptor\(interruptor\)/);
+});
+
+test('editCodeService: una scrittura che fallisce non lascia il file in modifica per sempre', async () => {
+	const src = (await read('../browser/editCodeService.ts')).replaceAll('\r\n', '\n');
+	// il segnale «sto scrivendo io» si spegne anche se la scrittura fallisce
+	assert.match(src, /this\.weAreWriting = true\n(\t+\/\/[^\n]*\n)*\t+try \{ model\.applyEdits\(\[\{ range, text \}\]\) \}\n\t+finally \{ this\.weAreWriting = false \}/);
+	// riscrittura immediata: chiusura senza salvare, annullamento, errore a chi ha chiamato
+	assert.ok(src.includes("try { this._writeURIText(uri, newContent, 'wholeFileRange', { shouldRealignDiffAreas: true }) }\n\t\tcatch (e) { try { onDone(true) } finally { this._undoHistory(uri, [historyElt]) } throw e }"));
+	// riscrittura in streaming: l'errore della scrittura finale risolve l'attesa, come un errore del modello
+	const final = src.slice(src.indexOf('// at the end, re-write whole thing to make sure no sync errors'));
+	const handler = final.slice(0, final.indexOf('onError: (e) => {'));
+	assert.match(handler, /try \{\s+this\._writeURIText\(uri, croppedText,[\s\S]+?\} catch \(e\) \{\s+llmErrorRef\.current = \{ message: e \+ '', fullError: e instanceof Error \? e : null \}\s+resMessageDonePromise\(\)\s+return\s+\}/);
+});
+
+// I metodi veri di editCodeService, con il resto finto: il pezzo di classe fra due punti del sorgente.
+const editCodeMethods = async (from, to) => {
+	const src = (await read('../browser/editCodeService.ts')).replaceAll('\r\n', '\n');
+	const start = src.indexOf(from), end = src.indexOf(to, start);
+	assert.ok(start > 0 && end > start, `forma di editCodeService.ts cambiata (${from}): aggiornare il test`);
+	return new Function(`${stripTypeScriptTypes(`class S {\n${src.slice(start, end)}\n}`)}\nreturn S;`)();
+};
+const tick = () => new Promise(r => setTimeout(r, 5));
+
+test('editCodeService: salvataggio automatico sospeso mentre Vox scrive nel file, e ripreso solo dopo l\'annullamento', async () => {
+	const S = await editCodeMethods('\tprivate _syncAutoSaveLock(uri: URI) {', '\n\n\tconstructor(');
+	const svc = new S(), uri = { fsPath: 'C:\\progetto\\a.ts' };
+	let streaming = false, locks = 0, released = 0;
+	Object.assign(svc, {
+		_autoSaveLockOfFsPath: new Map(), _rollbackOfFsPath: new Map(),
+		_uriIsStreaming: () => streaming,
+		_filesConfigurationService: { disableAutoSave: () => { locks++; return { dispose: () => { released++; } }; } },
+	});
+	// senza modifiche in corso non si blocca niente
+	svc._syncAutoSaveLock(uri); await tick();
+	assert.deepEqual([locks, released], [0, 0]);
+	// parte la modifica: un blocco solo, anche con più eventi
+	streaming = true; svc._syncAutoSaveLock(uri); svc._syncAutoSaveLock(uri);
+	assert.deepEqual([locks, released], [1, 0]);
+	// finisce con un errore: l'annullamento parte subito dopo l'evento, e il blocco lo aspetta
+	let rollbackDone;
+	streaming = false; svc._syncAutoSaveLock(uri);
+	svc._rollbackOfFsPath.set(uri.fsPath, new Promise(r => { rollbackDone = r; }));
+	await tick();
+	assert.deepEqual([locks, released], [1, 0], 'salvataggio automatico ripreso prima dell\'annullamento');
+	svc._rollbackOfFsPath.delete(uri.fsPath); rollbackDone(); await tick();
+	assert.deepEqual([locks, released], [1, 1]);
+	assert.equal(svc._autoSaveLockOfFsPath.size, 0);
+	// finita senza errori: si rilascia al giro dopo
+	streaming = true; svc._syncAutoSaveLock(uri);
+	streaming = false; svc._syncAutoSaveLock(uri); await tick();
+	assert.deepEqual([locks, released], [2, 2]);
+	// finita, ma ne parte subito un'altra sullo stesso file: il blocco resta
+	streaming = true; svc._syncAutoSaveLock(uri);
+	streaming = false; svc._syncAutoSaveLock(uri);
+	streaming = true; svc._syncAutoSaveLock(uri); await tick();
+	assert.deepEqual([locks, released], [3, 2]);
+	// e il servizio lo usa a ogni cambio di stato delle modifiche in corso
+	const src = (await read('../browser/editCodeService.ts')).replaceAll('\r\n', '\n');
+	assert.ok(src.includes('this._register(this._onDidChangeStreamingInDiffZone.event(({ uri }) => this._syncAutoSaveLock(uri)))'));
+});
+
+test('editCodeService: dopo un errore si annulla la modifica di Vox solo se è l\'ultima cosa fatta nel file', async () => {
+	const S = await editCodeMethods('\t// Restituisce falso se non ha annullato niente.\n\t_undoHistory(', '\n\n\n\t// VOX: dopo un\'interruzione la riscrittura non chiude la sessione');
+	const uri = { fsPath: 'C:\\progetto\\a.ts' };
+	const elt = label => ({ label });
+	// una cronologia vera in piccolo: «annulla» sposta la cima di past in future (o viene rifiutato)
+	const run = async (past, historyElts, { refuse = false, throwIt = false } = {}) => {
+		const svc = new S(), future = [], done = [];
+		Object.assign(svc, {
+			_rollbackOfFsPath: new Map(),
+			_undoRedoService: {
+				getElements: () => ({ past: [...past], future: [...future] }),
+				undo: () => {
+					if (throwIt) throw new Error('rotto');
+					if (refuse || past.length === 0) return Promise.resolve();
+					const top = past.pop(); future.unshift(top); done.push(top.label);
+					return Promise.resolve();
+				},
+			},
+		});
+		const undone = svc._undoHistory(uri, historyElts);
+		const startedNow = done.length, registered = svc._rollbackOfFsPath.size;
+		assert.equal(undone, registered === 1, 'il valore restituito non dice se ha annullato');
+		const error = console.error; console.error = () => { };
+		try { await tick(); } finally { console.error = error; }
+		assert.equal(svc._rollbackOfFsPath.size, 0, 'annullamento rimasto registrato: il salvataggio automatico resterebbe sospeso');
+		return { done, startedNow, registered, past: past.map(e => e.label), future: future.map(e => e.label) };
+	};
+	const prima = elt('prima'), vox = elt('Vox'), digitazione = elt('digitazione');
+	// la modifica di Vox è in cima: un passo, che parte subito (chi interrompe ci conta) ed è registrato
+	let r = await run([prima, vox], [vox]);
+	assert.deepEqual([r.done, r.startedNow, r.registered, r.past, r.future], [['Vox'], 1, 1, ['prima'], ['Vox']]);
+	// l'utente ha scritto mentre Vox lavorava: la cronologia non si tocca (prima «annulla» toglieva la sua digitazione)
+	r = await run([prima, vox, digitazione], [vox]);
+	assert.deepEqual([r.done, r.registered, r.past], [[], 0, ['prima', 'Vox', 'digitazione']]);
+	// la modifica di Vox è già stata annullata: non si annulla nient'altro
+	r = await run([prima, digitazione], [vox]);
+	assert.deepEqual([r.done, r.registered, r.past], [[], 0, ['prima', 'digitazione']]);
+	r = await run([], [vox]);
+	assert.deepEqual(r.done, []);
+	// più zone in streaming nello stesso file: basta che la cima sia una delle loro, e si annulla un passo solo
+	const vox2 = elt('Vox 2');
+	r = await run([prima, vox, vox2], [vox, vox2]);
+	assert.deepEqual(r.past, ['prima', 'Vox']);
+	// senza voci note: la cima, come prima
+	r = await run([prima, digitazione], []);
+	assert.deepEqual(r.done, ['digitazione']);
+	// un passo rifiutato si prova una volta sola, e un errore non lascia l'annullamento registrato
+	r = await run([prima, vox], [vox], { refuse: true });
+	assert.deepEqual(r.past, ['prima', 'Vox']);
+	r = await run([prima, vox], [vox], { throwIt: true });
+	assert.deepEqual(r.past, ['prima', 'Vox']);
+	// interrotta senza annullamento: la sessione si chiude lo stesso (Ctrl+K scollegato e chiuso, differenze ridisegnate)
+	{
+		const C = await editCodeMethods('\tprivate _closeInterruptedWithoutUndo(', '\n\n\n\tisCtrlKZoneStreaming(');
+		const svc = new C(), fired = [], deleted = [], refreshed = [];
+		const ctrlK = { type: 'CtrlKZone', diffareaid: 7, _linkedStreamingDiffZone: 3 }, altraCtrlK = { type: 'CtrlKZone', diffareaid: 8, _linkedStreamingDiffZone: 9 }, zona = { type: 'DiffZone', diffareaid: 3 };
+		Object.assign(svc, {
+			diffAreasOfURI: { [uri.fsPath]: new Set(['3', '7', '8']) },
+			diffAreaOfId: { 3: zona, 7: ctrlK, 8: altraCtrlK },
+			_onDidChangeStreamingInCtrlKZone: { fire: e => fired.push(e.diffareaid) },
+			_deleteCtrlKZone: z => { deleted.push(z.diffareaid); svc.diffAreasOfURI[uri.fsPath].delete(String(z.diffareaid)); delete svc.diffAreaOfId[z.diffareaid]; },
+			_refreshStylesAndDiffsInURI: u => refreshed.push(u.fsPath),
+		});
+		svc._closeInterruptedWithoutUndo(uri, [3]);
+		assert.deepEqual([ctrlK._linkedStreamingDiffZone, fired, deleted, refreshed], [null, [7], [7], [uri.fsPath]]);
+		assert.equal(altraCtrlK._linkedStreamingDiffZone, 9, 'scollegata una zona Ctrl+K di un\'altra modifica');
+	}
+	// la voce di ogni zona: registrata alla nascita, tolta con la zona, usata dalle interruzioni
+	const src = (await read('../browser/editCodeService.ts')).replaceAll('\r\n', '\n');
+	assert.ok(src.includes('const diffZone = this._addDiffArea(adding)\n\t\tthis._historyEltOfDiffZoneId.set(diffZone.diffareaid, historyElt)\n'));
+	assert.ok(src.includes('delete this.diffAreaOfId[diffZone.diffareaid]\n\t\tthis._historyEltOfDiffZoneId.delete(diffZone.diffareaid)\n'));
+	assert.ok(src.includes('if (!this._undoHistory(linkedStreamingDiffZone._URI, historyElt ? [historyElt] : []))\n\t\t\tthis._closeInterruptedWithoutUndo(linkedStreamingDiffZone._URI, [linkedStreamingDiffZone.diffareaid])'));
+	assert.ok(src.includes('const undone = this._undoHistory(uri, historyElts)\n\t\t// brute force for now is OK'));
+	assert.ok(src.includes('\t\tif (!undone) this._closeInterruptedWithoutUndo(uri, streamingIds)\n\t}'));
+	assert.equal(src.match(/this\._undoHistory\(/g)?.length, 6);
+});
+
+test('editCodeService: un frammento che non si riesce a scrivere ferma la riscrittura come un errore del modello', async () => {
+	const src = (await read('../browser/editCodeService.ts')).replaceAll('\r\n', '\n');
+	const stream = src.slice(src.indexOf('const [croppedText, deltaCroppedText, croppedSuffix] = extractText(fullTextSoFar, newText.length)'), src.indexOf('// at the end, re-write whole thing to make sure no sync errors'));
+	assert.ok(stream.length > 200, 'forma della riscrittura in streaming cambiata: aggiornare il test');
+	assert.match(stream, /try \{\n\t+const \{ endLineInLlmTextSoFar \} = this\._writeStreamedDiffZoneLLMText\(/);
+	assert.match(stream, /\} catch \(e\) \{\n\t+llmErrorRef\.current = \{ message: e \+ '', fullError: e instanceof Error \? e : null \}\n\t+if \(streamRequestIdRef\.current\) \{\n\t+weAreAborting = true\n\t+this\._llmMessageService\.abort\(streamRequestIdRef\.current\)\n\t+weAreAborting = false\n\t+\}\n\t+resMessageDonePromise\(\)\n\t+return\n/);
+	// e dopo l'errore non si scrive più niente: né altro testo né il messaggio finale (che chiuderebbe la modifica come riuscita)
+	assert.match(src, /onText: \(params\) => \{\n\t+if \(llmErrorRef\.current\) return\n\t+const \{ fullText: fullText_ \} = params/);
+	assert.match(stream, /onFinalMessage: \(params\) => \{\n\t+if \(llmErrorRef\.current\) return\n/);
 });

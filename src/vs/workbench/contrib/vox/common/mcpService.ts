@@ -62,6 +62,12 @@ class MCPService extends Disposable implements IMCPService {
 
 
 	private readonly channel: IChannel // MCPChannel
+	private _lastConfigFileNames: string[] = [] // i server dell'ultimo mcp.json applicato da questa finestra
+	// le letture di mcp.json mandate al canale e non ancora confermate, per numero d'ordine, con i loro server
+	private readonly _pendingConfigFileNames = new Map<number, string[]>()
+	private _refreshSeq = 0
+	private _confirmedRefreshSeq = 0
+	private _refreshQueue: Promise<void> = Promise.resolve()
 
 	// list of MCP servers pulled from mcpChannel
 	state: MCPServiceState = {
@@ -262,16 +268,32 @@ class MCPService extends Disposable implements IMCPService {
 
 
 	// Handle server state changes
-	private async _refreshMCPServers(): Promise<void> {
+	// VOX: le letture di mcp.json vanno in fila, una alla volta, e una lettura superata da una più recente (per esempio due
+	// salvataggi ravvicinati) non fa niente: prima due letture sovrapposte potevano mandare al canale la configurazione
+	// vecchia dopo quella nuova, o cancellare la scelta salvata di un server ancora in mcp.json
+	private _refreshMCPServers(): Promise<void> {
+		const refreshSeq = ++this._refreshSeq
+		const run = this._refreshQueue.then(() => this._refreshMCPServersInOrder(refreshSeq))
+		this._refreshQueue = run.catch(() => { })
+		return run
+	}
+
+	private async _refreshMCPServersInOrder(refreshSeq: number): Promise<void> {
+		if (refreshSeq !== this._refreshSeq) return
 
 		this._setHasError(undefined)
 
 		const newConfigFileJSON = await this._parseMCPConfigFile();
+		if (refreshSeq !== this._refreshSeq) return
 		if (!newConfigFileJSON) { console.log(`Not setting state: MCP config file not found`); return }
 		if (!newConfigFileJSON?.mcpServers) { console.log(`Not setting state: MCP config file did not have an 'mcpServers' field`); return }
 
 
-		const oldConfigFileNames = Object.keys(this.state.mcpServerOfName)
+		// VOX: i server «di prima» sono quelli dell'elenco della finestra più quelli dell'ultimo mcp.json applicato. Mentre un
+		// server si riavvia il canale lo toglie per un attimo dall'elenco (evento di cancellazione): tolto da mcp.json proprio
+		// allora, non risultava fra i «tolti», e il riavvio in corso lo rimetteva acceso con i suoi strumenti.
+		// Contano anche le letture non ancora confermate: un server aggiunto e tolto prima della prima conferma è «di prima».
+		const oldConfigFileNames = [...new Set([...Object.keys(this.state.mcpServerOfName), ...this._lastConfigFileNames, ...[...this._pendingConfigFileNames.values()].flat()])]
 		const newConfigFileNames = Object.keys(newConfigFileJSON.mcpServers)
 
 		const addedServerNames = newConfigFileNames.filter(serverName => !oldConfigFileNames.includes(serverName)); // in new and not in old
@@ -282,17 +304,28 @@ class MCPService extends Disposable implements IMCPService {
 		// VOX: «nuovo» per questa finestra (che a ogni avvio parte senza server) non vuol dire nuovo per l'utente: un server
 		// che ha già una scelta salvata la tiene. Prima un server spento dall'utente si riaccendeva a ogni avvio di Vox.
 		const savedUserStateOfName = this.voxSettingsService.state.mcpUserStateOfName
-		for (const name of addedServerNames) { if (!savedUserStateOfName[name]) addedUserStateOfName[name] = { isOn: true } }
+		// Vale per ogni server di mcp.json senza una scelta, non solo per gli «aggiunti»: un server tolto e poi rimesso mentre
+		// una lettura vecchia è ancora in attesa risulta «aggiornato», e senza scelta l'interruttore lo mostrava spento mentre
+		// il canale lo accendeva (la sua scelta predefinita)
+		for (const name of newConfigFileNames) { if (!savedUserStateOfName[name]) addedUserStateOfName[name] = { isOn: true } }
+		// le scelte salvate cambiano in memoria appena si chiede la scrittura: il controllo subito prima di ognuna basta perché
+		// una lettura superata non tocchi le scelte (prima poteva cancellare la scelta «spento» di un server ancora in mcp.json)
+		if (refreshSeq !== this._refreshSeq) return
 		await this.voxSettingsService.addMCPUserStateOfNames(addedUserStateOfName);
 
 		// delete isOn for any servers that no longer show up in the config
+		if (refreshSeq !== this._refreshSeq) return
 		await this.voxSettingsService.removeMCPUserStateOfNames(removedServerNames);
+
+		// superata durante le attese: la lettura più recente manderà la configurazione di adesso
+		if (refreshSeq !== this._refreshSeq) return
 
 		// set all servers to loading
 		for (const serverName in newConfigFileJSON.mcpServers) {
 			this._setMCPServerState(serverName, { status: 'loading', tools: [] })
 		}
 		const updatedServerNames = Object.keys(newConfigFileJSON.mcpServers).filter(serverName => !addedServerNames.includes(serverName) && !removedServerNames.includes(serverName))
+		this._pendingConfigFileNames.set(refreshSeq, newConfigFileNames)
 
 		this.channel.call('refreshMCPServers', {
 			mcpConfigFileJSON: newConfigFileJSON,
@@ -301,7 +334,15 @@ class MCPService extends Disposable implements IMCPService {
 			updatedServerNames,
 			userStateOfName: this.voxSettingsService.state.mcpUserStateOfName,
 		}).catch(e => { console.error('Vox MCP: refresh failed', e); return undefined })
-			.then(done => { if (done !== true) this._failLoading(Object.keys(newConfigFileJSON.mcpServers)) })
+			.then(done => {
+				this._pendingConfigFileNames.delete(refreshSeq)
+				if (done !== true) { this._failLoading(Object.keys(newConfigFileJSON.mcpServers)); return }
+				// solo a operazione confermata: una rimozione non arrivata al canale si richiede di nuovo alla prossima lettura.
+				// E solo se è la lettura più recente fra quelle confermate: una conferma arrivata in ritardo non riporta indietro l'elenco
+				if (refreshSeq < this._confirmedRefreshSeq) return
+				this._confirmedRefreshSeq = refreshSeq
+				this._lastConfigFileNames = newConfigFileNames
+			})
 	}
 
 	// VOX: il processo principale non ha confermato l'operazione (canale chiuso, errore, server che non conosce): nessun

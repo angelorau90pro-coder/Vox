@@ -235,7 +235,21 @@ export class MCPChannel implements IServerChannel {
 					// anche se qualcosa qui sopra fallisce: altrimenti il server risulterebbe «in aggiornamento» per sempre
 					const left = (this._refreshingServerNames.get(serverName) ?? 1) - 1
 					if (left > 0) this._refreshingServerNames.set(serverName, left)
-					else { this._refreshingServerNames.delete(serverName); this._pendingIsOn.delete(serverName) }
+					else {
+						this._refreshingServerNames.delete(serverName)
+						// una scelta arrivata dopo che l'aggiornamento corrente aveva già finito, mentre uno superato stava
+						// ancora chiudendo: non si butta (il server restava «in caricamento» per sempre), si applica adesso
+						const wantedIsOn = this._pendingIsOn.get(serverName)
+						this._pendingIsOn.delete(serverName)
+						const info = this.infoOfClientId[serverName]
+						// (non con Vox in chiusura: non si avvia più niente)
+						if (wantedIsOn !== undefined && info && !this._closed) {
+							// acceso vuol dire «funziona»: su un server in errore la richiesta di accenderlo è un nuovo tentativo
+							if (info.mcpServer.status !== (wantedIsOn ? 'success' : 'offline')) await this._toggleMCPServer(serverName, wantedIsOn).catch(() => { })
+							// stessa scelta dello stato attuale: la finestra aspetta comunque un evento per uscire dal caricamento
+							else this.mcpEmitters.serverEvent.onUpdate.fire({ response: { name: serverName, newServer: info.mcpServer, prevServer: info.mcpServer } })
+						}
+					}
 				}
 			})
 		)
@@ -359,6 +373,8 @@ export class MCPChannel implements IServerChannel {
 	}
 
 	private async _closeAllMCPServers() {
+		// le scelte in attesa non valgono più: un aggiornamento che finisce adesso non riaccende niente
+		this._pendingIsOn.clear()
 		for (const serverName in this.infoOfClientId) {
 			await this._closeClient(serverName)
 			delete this.infoOfClientId[serverName]
@@ -396,6 +412,8 @@ export class MCPChannel implements IServerChannel {
 			// VOX: il client nuovo si salva (altrimenti ogni chiamata dopo la riaccensione trovava «client non trovato»)
 			// e quello vecchio si chiude; se l'avvio fallisce, il server mostra l'errore invece di restare in caricamento
 			await this._closeClient(serverName)
+			// superato o Vox in chiusura mentre si chiudeva il client vecchio: non si avvia niente
+			if (!isCurrent()) return true
 			const clientInfo = await this._createClient(info.mcpServerEntryJSON, serverName, isOn)
 			// superato da un'operazione più recente (spento, riacceso, tolto da mcp.json, Vox in chiusura): il client
 			// appena avviato si chiude, e lo stato resta quello dell'operazione più recente

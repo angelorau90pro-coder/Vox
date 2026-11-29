@@ -5,7 +5,8 @@
 
 import { t } from '../common/voxI18n.js';
 import { Schemas } from '../../../../base/common/network.js';
-import { Disposable, DisposableStore } from '../../../../base/common/lifecycle.js';
+import { Disposable, DisposableStore, IDisposable } from '../../../../base/common/lifecycle.js';
+import { IFilesConfigurationService } from '../../../services/filesConfiguration/common/filesConfigurationService.js';
 import { registerSingleton, InstantiationType } from '../../../../platform/instantiation/common/extensions.js';
 import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
 import { ICodeEditor, IOverlayWidget, IViewZone } from '../../../../editor/browser/editorBrowser.js';
@@ -181,6 +182,34 @@ class EditCodeService extends Disposable implements IEditCodeService {
 	private readonly _onDidChangeStreamingInCtrlKZone = new Emitter<{ uri: URI; diffareaid: number }>();
 	onDidChangeStreamingInCtrlKZone = this._onDidChangeStreamingInCtrlKZone.event;
 
+	// VOX: con il salvataggio automatico attivo, la modifica che Vox sta ancora scrivendo finiva sul disco a metà (e dopo
+	// un errore ci restava finché l'annullamento non veniva salvato a sua volta). Mentre un file ha una modifica in corso
+	// il suo salvataggio automatico resta sospeso; alla fine riparte, dopo l'eventuale annullamento, e salva lo stato finale.
+	private readonly _autoSaveLockOfFsPath = new Map<string, IDisposable>()
+	// l'annullamento in corso per ogni file (dopo un errore o un'interruzione): il salvataggio automatico lo aspetta
+	private readonly _rollbackOfFsPath = new Map<string, Promise<void>>()
+	// per ogni zona in streaming, la sua voce nella cronologia: chi la interrompe annulla proprio quella (vedi _undoHistory)
+	private readonly _historyEltOfDiffZoneId = new Map<number, IUndoRedoElement>()
+
+	private _syncAutoSaveLock(uri: URI) {
+		const fsPath = uri.fsPath
+		if (this._uriIsStreaming(uri)) {
+			if (!this._autoSaveLockOfFsPath.has(fsPath)) this._autoSaveLockOfFsPath.set(fsPath, this._filesConfigurationService.disableAutoSave(uri))
+			return
+		}
+		if (!this._autoSaveLockOfFsPath.has(fsPath)) return
+		// la modifica è finita. Dopo un errore l'annullamento parte subito dopo questo evento: si rilascia al giro dopo,
+		// e solo quando l'annullamento ha finito, così il salvataggio automatico non scrive la modifica rimasta a metà
+		const release = () => {
+			if (this._uriIsStreaming(uri)) return // ne è partita un'altra: il blocco resta
+			const rollback = this._rollbackOfFsPath.get(fsPath)
+			if (rollback) { void rollback.then(release); return }
+			this._autoSaveLockOfFsPath.get(fsPath)?.dispose()
+			this._autoSaveLockOfFsPath.delete(fsPath)
+		}
+		setTimeout(release, 0)
+	}
+
 
 	constructor(
 		// @IHistoryService private readonly _historyService: IHistoryService, // history service is the history of pressing alt left/right
@@ -197,8 +226,13 @@ class EditCodeService extends Disposable implements IEditCodeService {
 		// @IFileService private readonly _fileService: IFileService,
 		@IVoxModelService private readonly _voxModelService: IVoxModelService,
 		@IConvertToLLMMessageService private readonly _convertToLLMMessageService: IConvertToLLMMessageService,
+		@IFilesConfigurationService private readonly _filesConfigurationService: IFilesConfigurationService,
 	) {
 		super();
+
+		// VOX: mentre Vox scrive in un file il salvataggio automatico di quel file resta sospeso (vedi _syncAutoSaveLock)
+		this._register(this._onDidChangeStreamingInDiffZone.event(({ uri }) => this._syncAutoSaveLock(uri)))
+		this._register({ dispose: () => { for (const lock of this._autoSaveLockOfFsPath.values()) lock.dispose(); this._autoSaveLockOfFsPath.clear() } })
 
 		// this function initializes data structures and listens for changes
 		// per ogni file, il modello che ha già i suoi ascoltatori
@@ -668,8 +702,10 @@ class EditCodeService extends Disposable implements IEditCodeService {
 		}
 
 		this.weAreWriting = true
-		model.applyEdits([{ range, text }])
-		this.weAreWriting = false
+		// VOX: se la scrittura fallisce il segnale non resta acceso: da lì in poi le modifiche a mano, in ogni file, non
+		// riallineavano più le zone delle modifiche
+		try { model.applyEdits([{ range, text }]) }
+		finally { this.weAreWriting = false }
 
 		this._refreshStylesAndDiffsInURI(uri)
 	}
@@ -772,7 +808,7 @@ class EditCodeService extends Disposable implements IEditCodeService {
 			afterSnapshot = this._getCurrentVoxFileSnapshot(uri)
 			await this._voxModelService.saveModel(uri)
 		}
-		return { onFinishEdit }
+		return { onFinishEdit, elt }
 	}
 
 
@@ -845,6 +881,7 @@ class EditCodeService extends Disposable implements IEditCodeService {
 	private _deleteDiffZone(diffZone: DiffZone) {
 		this._clearAllDiffAreaEffects(diffZone)
 		delete this.diffAreaOfId[diffZone.diffareaid]
+		this._historyEltOfDiffZoneId.delete(diffZone.diffareaid)
 		this.diffAreasOfURI[diffZone._URI.fsPath]?.delete(diffZone.diffareaid.toString())
 		this._onDidAddOrDeleteDiffZones.fire({ uri: diffZone._URI })
 	}
@@ -1213,7 +1250,7 @@ class EditCodeService extends Disposable implements IEditCodeService {
 		})
 		// il file non è aperto come modello: niente modifica, e chi chiama deve saperlo (lo strumento non dice «riuscito»)
 		if (!res) throw new Error(t("Vox could not open {0} to change it.", uri.fsPath))
-		const { diffZone, onFinishEdit } = res
+		const { diffZone, onFinishEdit, historyElt } = res
 
 
 		const onDone = (failed = false) => {
@@ -1233,8 +1270,9 @@ class EditCodeService extends Disposable implements IEditCodeService {
 
 		const onError = (e: { message: string; fullError: Error | null; }) => {
 			// this._notifyError(e)
-			onDone(true)
-			this._undoHistory(uri)
+			// VOX: l'annullamento avviene anche se la chiusura fallisce (per esempio nell'aggiornamento della grafica)
+			try { onDone(true) }
+			finally { this._undoHistory(uri, [historyElt]) }
 			throw e.fullError || new Error(e.message)
 		}
 
@@ -1260,22 +1298,25 @@ class EditCodeService extends Disposable implements IEditCodeService {
 		})
 		// il file non è aperto come modello: niente modifica, e chi chiama deve saperlo (lo strumento non dice «riuscito»)
 		if (!res) throw new Error(t("Vox could not open {0} to change it.", uri.fsPath))
-		const { diffZone, onFinishEdit } = res
+		const { diffZone, onFinishEdit, historyElt } = res
 
 
-		const onDone = () => {
+		const onDone = (failed = false) => {
 			diffZone._streamState = { isStreaming: false, }
 			this._onDidChangeStreamingInDiffZone.fire({ uri, diffareaid: diffZone.diffareaid })
 			this._refreshStylesAndDiffsInURI(uri)
-			onFinishEdit()
+			if (!failed) onFinishEdit()
 
 			// auto accept
-			if (this._settingsService.state.globalSettings.autoAcceptLLMChanges) {
+			if (!failed && this._settingsService.state.globalSettings.autoAcceptLLMChanges) {
 				this.acceptOrRejectAllDiffAreas({ uri, removeCtrlKs: false, behavior: 'accept' })
 			}
 		}
 
-		this._writeURIText(uri, newContent, 'wholeFileRange', { shouldRealignDiffAreas: true })
+		// VOX: se la scrittura fallisce il file non resta «in modifica» per sempre: si chiude la modifica senza salvare,
+		// si annulla quello che è stato scritto e l'errore arriva a chi ha chiamato
+		try { this._writeURIText(uri, newContent, 'wholeFileRange', { shouldRealignDiffAreas: true }) }
+		catch (e) { try { onDone(true) } finally { this._undoHistory(uri, [historyElt]) } throw e }
 		onDone()
 	}
 
@@ -1328,7 +1369,7 @@ class EditCodeService extends Disposable implements IEditCodeService {
 
 
 		// add to history as a checkpoint, before we start modifying
-		const { onFinishEdit } = this._addToHistory(uri, { onWillUndo })
+		const { onFinishEdit, elt: historyElt } = this._addToHistory(uri, { onWillUndo })
 
 		// clear diffZones so no conflict
 		if (startBehavior === 'keep-conflicts') {
@@ -1365,6 +1406,7 @@ class EditCodeService extends Disposable implements IEditCodeService {
 		}
 
 		const diffZone = this._addDiffArea(adding)
+		this._historyEltOfDiffZoneId.set(diffZone.diffareaid, historyElt)
 		this._onDidChangeStreamingInDiffZone.fire({ uri, diffareaid: diffZone.diffareaid })
 		this._onDidAddOrDeleteDiffZones.fire({ uri })
 
@@ -1376,7 +1418,7 @@ class EditCodeService extends Disposable implements IEditCodeService {
 		}
 
 
-		return { diffZone, onFinishEdit }
+		return { diffZone, onFinishEdit, historyElt }
 	}
 
 
@@ -1485,7 +1527,7 @@ class EditCodeService extends Disposable implements IEditCodeService {
 
 		})
 		if (!res) return
-		const { diffZone, onFinishEdit, } = res
+		const { diffZone, onFinishEdit, historyElt } = res
 
 
 		// helpers
@@ -1517,8 +1559,9 @@ class EditCodeService extends Disposable implements IEditCodeService {
 		// throws
 		const onError = (e: { message: string; fullError: Error | null; }) => {
 			// this._notifyError(e)
-			onDone(true)
-			this._undoHistory(uri)
+			// VOX: l'annullamento avviene anche se la chiusura fallisce (per esempio nell'aggiornamento della grafica)
+			try { onDone(true) }
+			finally { this._undoHistory(uri, [historyElt]) }
 			// VOX: Ctrl+K non mostra l'errore da sé (la zona si chiude e il codice torna com'era): lo si dice qui.
 			// Apply invece lo mostra già chi ha chiamato, quando la promessa viene rifiutata
 			if (from === 'QuickEdit') this._notificationService.warn(t("Vox: Quick Edit failed: {0}", e.message))
@@ -1568,6 +1611,7 @@ class EditCodeService extends Disposable implements IEditCodeService {
 					separateSystemMessage,
 					chatMode: null, // not chat
 					onText: (params) => {
+						if (llmErrorRef.current) return
 						const { fullText: fullText_ } = params
 						const newText_ = fullText_.substring(fullTextSoFar.length, Infinity)
 
@@ -1575,22 +1619,45 @@ class EditCodeService extends Disposable implements IEditCodeService {
 						fullTextSoFar += newText // full text, including ```, etc
 
 						const [croppedText, deltaCroppedText, croppedSuffix] = extractText(fullTextSoFar, newText.length)
-						const { endLineInLlmTextSoFar } = this._writeStreamedDiffZoneLLMText(uri, originalCode, croppedText, deltaCroppedText, latestStreamLocationMutable)
-						diffZone._streamState.line = (diffZone.startLine - 1) + endLineInLlmTextSoFar // change coordinate systems from originalCode to full file
+						// VOX: un frammento che non si riesce a scrivere è un errore della modifica, come quello del modello: la
+						// richiesta si ferma e la modifica si annulla. Prima l'errore si perdeva nel canale e, arrivato il
+						// messaggio finale, la modifica rimasta a metà veniva chiusa come riuscita (e accettata, se automatico).
+						try {
+							const { endLineInLlmTextSoFar } = this._writeStreamedDiffZoneLLMText(uri, originalCode, croppedText, deltaCroppedText, latestStreamLocationMutable)
+							diffZone._streamState.line = (diffZone.startLine - 1) + endLineInLlmTextSoFar // change coordinate systems from originalCode to full file
 
-						this._refreshStylesAndDiffsInURI(uri)
+							this._refreshStylesAndDiffsInURI(uri)
+						} catch (e) {
+							llmErrorRef.current = { message: e + '', fullError: e instanceof Error ? e : null }
+							if (streamRequestIdRef.current) {
+								weAreAborting = true
+								this._llmMessageService.abort(streamRequestIdRef.current)
+								weAreAborting = false
+							}
+							resMessageDonePromise()
+							return
+						}
 
 						prevIgnoredSuffix = croppedSuffix
 					},
 					onFinalMessage: (params) => {
+						if (llmErrorRef.current) return
 						const { fullText } = params
 						// console.log('DONE! FULL TEXT\n', extractText(fullText), diffZone.startLine, diffZone.endLine)
 						// at the end, re-write whole thing to make sure no sync errors
 						const [croppedText, _1, _2] = extractText(fullText, 0)
-						this._writeURIText(uri, croppedText,
-							{ startLineNumber: diffZone.startLine, startColumn: 1, endLineNumber: diffZone.endLine, endColumn: Number.MAX_SAFE_INTEGER }, // 1-indexed
-							{ shouldRealignDiffAreas: true }
-						)
+						// VOX: se la scrittura finale fallisce l'errore si raccoglie come quello del modello: senza, la promessa
+						// non finiva mai e il file restava «in modifica» per sempre
+						try {
+							this._writeURIText(uri, croppedText,
+								{ startLineNumber: diffZone.startLine, startColumn: 1, endLineNumber: diffZone.endLine, endColumn: Number.MAX_SAFE_INTEGER }, // 1-indexed
+								{ shouldRealignDiffAreas: true }
+							)
+						} catch (e) {
+							llmErrorRef.current = { message: e + '', fullError: e instanceof Error ? e : null }
+							resMessageDonePromise()
+							return
+						}
 
 						onDone()
 						resMessageDonePromise()
@@ -1769,7 +1836,7 @@ class EditCodeService extends Disposable implements IEditCodeService {
 			},
 		})
 		if (!res) return
-		const { diffZone, onFinishEdit } = res
+		const { diffZone, onFinishEdit, historyElt } = res
 
 
 		// helpers
@@ -1818,8 +1885,9 @@ class EditCodeService extends Disposable implements IEditCodeService {
 
 		const onError = (e: { message: string; fullError: Error | null; }) => {
 			// this._notifyError(e)
-			onDone(true)
-			this._undoHistory(uri)
+			// VOX: l'annullamento avviene anche se la chiusura fallisce (per esempio nell'aggiornamento della grafica)
+			try { onDone(true) }
+			finally { this._undoHistory(uri, [historyElt]) }
 			throw e.fullError || new Error(e.message)
 		}
 
@@ -2081,10 +2149,46 @@ class EditCodeService extends Disposable implements IEditCodeService {
 	}
 
 
-	_undoHistory(uri: URI) {
-		this._undoRedoService.undo(uri)
+	// VOX: annulla la modifica di Vox indicata (la sua voce nella cronologia), solo se è in cima alla cronologia, cioè
+	// l'ultima cosa fatta nel file (il caso normale). Prima si annullava comunque la cima: se l'utente aveva scritto nel
+	// file mentre Vox lavorava, «annulla» toglieva la sua digitazione e lasciava nel file la modifica di Vox arrivata a
+	// metà. Ora in quel caso non si tocca la cronologia: restano la digitazione e la modifica a metà, con le sue
+	// differenze in vista, che l'utente può rifiutare o togliere con «annulla». Annullare più passi fino alla modifica di
+	// Vox (provato e scartato) rendeva incoerente «ripeti» e poteva annullare operazioni fatte su più file. Una modifica
+	// già annullata non fa annullare altro; senza voci note (caso che non dovrebbe capitare) si annulla la cima, come prima.
+	// Restituisce falso se non ha annullato niente.
+	_undoHistory(uri: URI, historyElts: readonly IUndoRedoElement[]): boolean {
+		const fsPath = uri.fsPath
+		if (historyElts.length > 0) {
+			const { past } = this._undoRedoService.getElements(uri)
+			const top = past[past.length - 1]
+			if (!top || !historyElts.includes(top)) return false
+		}
+		// parte subito, come prima (chi interrompe conta sul fatto che la richiesta al modello si fermi qui)
+		let started: Promise<void> | void
+		try { started = this._undoRedoService.undo(uri) } catch (e) { started = Promise.reject(e) }
+		const rollback: Promise<void> = Promise.resolve(started)
+			.catch(e => { console.error('Vox: undoing the edit failed', e) })
+			.then(() => { if (this._rollbackOfFsPath.get(fsPath) === rollback) this._rollbackOfFsPath.delete(fsPath) })
+		this._rollbackOfFsPath.set(fsPath, rollback)
+		return true
 	}
 
+
+	// VOX: dopo un'interruzione la riscrittura non chiude la sessione (lo stato lo sistema chi l'ha fermata): di solito lo fa
+	// l'annullamento, che ripristina il file e le sue zone. Se l'annullamento non c'è stato (l'utente ha scritto nel file
+	// sopra la modifica di Vox), la sessione si chiude qui: le zone Ctrl+K collegate si scollegano e si chiudono (prima
+	// restavano «in corso» e non si poteva rimandare la richiesta) e le differenze rimaste si ridisegnano.
+	private _closeInterruptedWithoutUndo(uri: URI, diffareaids: readonly number[]) {
+		for (const id of [...this.diffAreasOfURI[uri.fsPath] || []]) {
+			const area = this.diffAreaOfId[id]
+			if (area?.type !== 'CtrlKZone' || area._linkedStreamingDiffZone === null || !diffareaids.includes(area._linkedStreamingDiffZone)) continue
+			area._linkedStreamingDiffZone = null
+			this._onDidChangeStreamingInCtrlKZone.fire({ uri, diffareaid: area.diffareaid })
+			this._deleteCtrlKZone(area)
+		}
+		this._refreshStylesAndDiffsInURI(uri)
+	}
 
 
 	isCtrlKZoneStreaming({ diffareaid }: { diffareaid: number }) {
@@ -2118,14 +2222,24 @@ class EditCodeService extends Disposable implements IEditCodeService {
 		if (!linkedStreamingDiffZone) return
 		if (linkedStreamingDiffZone.type !== 'DiffZone') return
 
+		const historyElt = this._historyEltOfDiffZoneId.get(linkedStreamingDiffZone.diffareaid)
 		this._stopIfStreaming(linkedStreamingDiffZone)
-		this._undoHistory(linkedStreamingDiffZone._URI)
+		if (!this._undoHistory(linkedStreamingDiffZone._URI, historyElt ? [historyElt] : []))
+			this._closeInterruptedWithoutUndo(linkedStreamingDiffZone._URI, [linkedStreamingDiffZone.diffareaid])
 	}
 
 
 	interruptURIStreaming({ uri }: { uri: URI }) {
 		if (!this._uriIsStreaming(uri)) return
-		this._undoHistory(uri)
+		const historyElts: IUndoRedoElement[] = [], streamingIds: number[] = []
+		for (const diffareaid of this.diffAreasOfURI[uri.fsPath] || []) {
+			const diffArea = this.diffAreaOfId[diffareaid]
+			if (diffArea?.type !== 'DiffZone' || !diffArea._streamState.isStreaming) continue
+			streamingIds.push(diffArea.diffareaid)
+			const historyElt = this._historyEltOfDiffZoneId.get(diffArea.diffareaid)
+			if (historyElt) historyElts.push(historyElt)
+		}
+		const undone = this._undoHistory(uri, historyElts)
 		// brute force for now is OK
 		for (const diffareaid of this.diffAreasOfURI[uri.fsPath] || []) {
 			const diffArea = this.diffAreaOfId[diffareaid]
@@ -2133,6 +2247,7 @@ class EditCodeService extends Disposable implements IEditCodeService {
 			if (!diffArea._streamState.isStreaming) continue
 			this._stopIfStreaming(diffArea)
 		}
+		if (!undone) this._closeInterruptedWithoutUndo(uri, streamingIds)
 	}
 
 
