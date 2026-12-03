@@ -126,8 +126,11 @@ const _sendOpenAICompatibleChat = async ({ messages, onText, onFinalMessage, onE
 	const { canIOReasoning, openSourceThinkTags } = reasoningCapabilities || {}
 	const reasoningInfo = getSendableReasoningInfo('Chat', providerName, modelName_, modelSelectionOptions, overridesOfModel) // user's modelName_ here
 
+	// VOX: i campi del ragionamento (per esempio `reasoning_effort`) vanno anche nel corpo della richiesta (`options` qui
+	// sotto): passati solo al costruttore dell'SDK non arrivavano a llama-server, e il cursore dello sforzo non aveva effetto
+	const reasoningPayload = providerReasoningIOSettings?.input?.includeInPayload?.(reasoningInfo)
 	const includeInPayload = {
-		...providerReasoningIOSettings?.input?.includeInPayload?.(reasoningInfo),
+		...reasoningPayload,
 		...additionalOpenAIPayload
 	}
 
@@ -139,6 +142,8 @@ const _sendOpenAICompatibleChat = async ({ messages, onText, onFinalMessage, onE
 	const nativeToolsObj = potentialTools && specialToolFormat === 'openai-style' ?
 		{ tools: potentialTools, parallel_tool_calls: false } as const
 		: {}
+	// strumenti messi dalle opzioni aggiuntive del modello (che nelle impostazioni possono avere qualunque forma)
+	const payloadHasTools = typeof additionalOpenAIPayload === 'object' && additionalOpenAIPayload !== null && 'tools' in additionalOpenAIPayload
 
 	// instance
 	const openai: OpenAI = newVoxLocalSDK({ includeInPayload, voxLocalBaseURL })
@@ -151,10 +156,12 @@ const _sendOpenAICompatibleChat = async ({ messages, onText, onFinalMessage, onE
 		stream_options: { include_usage: true },
 		...({ timings_per_token: true } as {}),
 		...nativeToolsObj,
+		...reasoningPayload,
 		...additionalOpenAIPayload,
 		// dopo le opzioni aggiuntive del modello: un `parallel_tool_calls` scelto lì non può riattivare le chiamate
-		// multiple che Vox non esegue
-		...('tools' in nativeToolsObj ? { parallel_tool_calls: false } : {}),
+		// multiple che Vox non esegue, neanche con strumenti messi dalle opzioni stesse (`tools`) su un modello senza
+		// strumenti nativi
+		...('tools' in nativeToolsObj || payloadHasTools ? { parallel_tool_calls: false } : {}),
 		// max_completion_tokens: maxTokens,
 	}
 

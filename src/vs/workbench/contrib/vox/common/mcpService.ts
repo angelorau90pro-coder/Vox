@@ -118,7 +118,7 @@ class MCPService extends Disposable implements IMCPService {
 				console.log('MCP Config file created:', mcpConfigUri.toString());
 			}
 			await this._addMCPConfigFileWatcher();
-			await this._refreshMCPServers();
+			await this._refreshMCPServersReportingErrors();
 		} catch (error) {
 			console.error('Error initializing MCPService:', error);
 		}
@@ -169,7 +169,7 @@ class MCPService extends Disposable implements IMCPService {
 
 		this._register(this.fileService.onDidFilesChange(async e => {
 			if (!e.contains(mcpConfigUri)) return
-			await this._refreshMCPServers();
+			await this._refreshMCPServersReportingErrors();
 		}));
 	}
 
@@ -277,6 +277,21 @@ class MCPService extends Disposable implements IMCPService {
 		const run = this._refreshQueue.then(() => this._refreshMCPServersInOrder(refreshSeq))
 		this._refreshQueue = run.catch(() => { })
 		return run
+	}
+
+	// VOX: per l'avvio e il guardiano di mcp.json: un errore dell'aggiornamento (per esempio nel salvataggio delle scelte dei server)
+	// si mostra fra gli errori MCP invece di diventare un rifiuto non gestito, che nessuno vedeva
+	private async _refreshMCPServersReportingErrors(): Promise<void> {
+		const run = this._refreshMCPServers()
+		const refreshSeq = this._refreshSeq
+		try {
+			await run
+		} catch (error) {
+			console.error('Vox: refreshing the MCP servers failed', error)
+			// superato da un aggiornamento più recente: l'errore non riguarda più mcp.json com'è adesso
+			if (refreshSeq !== this._refreshSeq) return
+			this._setHasError(t("Error refreshing MCP servers: {0}", error instanceof Error ? error.message : String(error)))
+		}
 	}
 
 	// attese prima dei nuovi tentativi di una lettura di mcp.json fallita (in tutto circa 3 secondi)

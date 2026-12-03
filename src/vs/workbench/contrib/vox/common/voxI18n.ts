@@ -393,6 +393,7 @@ export const it: Record<string, string> = {
 	"Missing mcpServers property": "Proprietà mcpServers mancante",
 	"The MCP server could not be updated: reload the window or check mcp.json.": "Impossibile aggiornare il server MCP: ricarica la finestra o controlla mcp.json.",
 	"Error parsing MCP config file: {0}":"Errore nel file di configurazione MCP: {0}",
+	"Error refreshing MCP servers: {0}":"Errore nell'aggiornamento dei server MCP: {0}",
 	"edits": "modifiche",
 	"terminal": "terminale",
 	"MCP tools": "strumenti MCP",

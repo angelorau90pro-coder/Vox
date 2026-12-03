@@ -279,7 +279,8 @@ const openSourceModelOptions_assumingOAICompat = {
 		supportsFIM: false,
 		supportsSystemMessage: 'system-role',
 		specialToolFormat: 'openai-style',
-		reasoningCapabilities: { supportsReasoning: true, canTurnOffReasoning: false, canIOReasoning: true },
+		// lo sforzo va al template come `reasoning_effort` (llama-server lo passa; «high» vale 0.9, il suo predefinito)
+		reasoningCapabilities: { supportsReasoning: true, canTurnOffReasoning: false, canIOReasoning: true, reasoningSlider: { type: 'effort_slider', values: ['low', 'medium', 'high'], default: 'high' } },
 		contextWindow: 32_768, reservedOutputTokenSpace: 8_192,
 	},
 } as const satisfies { [s: string]: Partial<VoxStaticModelInfo> }
@@ -499,8 +500,12 @@ export const getIsReasoningEnabledState = (
 ) => {
 	const { supportsReasoning, canTurnOffReasoning } = getModelCapabilities(providerName, modelName, overridesOfModel).reasoningCapabilities || {}
 	if (!supportsReasoning) return false
+	// VOX: un modello che ragiona sempre ragiona anche con un «spento» salvato (per esempio quando ancora si poteva
+	// spegnere): prima la scelta salvata vinceva e Vox lo trattava come spento (niente sforzo inviato)
+	// (solo se lo dice davvero: un override scritto a mano senza `canTurnOffReasoning` lascia valere la scelta salvata)
+	if (canTurnOffReasoning === false) return true
 
-	// default to enabled if can't turn off, or if the featureName is Chat.
+	// default to enabled if can't turn off (not stated), or if the featureName is Chat.
 	const defaultEnabledVal = featureName === 'Chat' || !canTurnOffReasoning
 
 	const isReasoningEnabled = modelSelectionOptions?.reasoningEnabled ?? defaultEnabledVal
@@ -513,7 +518,17 @@ export const getReservedOutputTokenSpace = (providerName: ProviderName, modelNam
 		reasoningCapabilities,
 		reservedOutputTokenSpace,
 	} = getModelCapabilities(providerName, modelName, opts.overridesOfModel)
-	return opts.isReasoningEnabled && reasoningCapabilities ? reasoningCapabilities.reasoningReservedOutputTokenSpace : reservedOutputTokenSpace
+	// VOX: senza uno spazio apposta per il ragionamento vale quello normale (prima risultava `undefined`)
+	return (opts.isReasoningEnabled && reasoningCapabilities ? reasoningCapabilities.reasoningReservedOutputTokenSpace : undefined) ?? reservedOutputTokenSpace
+}
+
+// VOX: lo sforzo salvato se il cursore lo offre, altrimenti il predefinito del cursore (usato anche dall'interfaccia)
+// (gli override delle impostazioni sono JSON scritto a mano: `values` può non essere un elenco e il predefinito può non
+// esserci; allora vale il primo valore dell'elenco)
+export const validEffortOf = (slider: { values: readonly string[], default: string }, saved: string | undefined): string => {
+	const values = Array.isArray(slider.values) ? slider.values.filter(v => typeof v === 'string') : []
+	if (typeof saved === 'string' && values.includes(saved)) return saved
+	return values.includes(slider.default) ? slider.default : values[0] ?? slider.default
 }
 
 // used to force reasoning state (complex) into something simple we can just read from when sending a message
@@ -536,7 +551,9 @@ export const getSendableReasoningInfo = (
 	}
 
 	// check for reasoning effort
-	const reasoningEffort = reasoningBudgetSlider?.type === 'effort_slider' ? modelSelectionOptions?.reasoningEffort ?? reasoningBudgetSlider?.default : undefined
+	// VOX: uno sforzo salvato che il cursore non offre (scritto a mano, o rimasto da un'altra versione) vale il predefinito:
+	// un valore che il template non conosce fa fallire ogni richiesta (Inkling: «Unknown reasoning_effort»)
+	const reasoningEffort = reasoningBudgetSlider?.type === 'effort_slider' ? validEffortOf(reasoningBudgetSlider, modelSelectionOptions?.reasoningEffort) : undefined
 	if (reasoningEffort) {
 		return { type: 'effort_slider_value', isReasoningEnabled: isReasoningEnabled, reasoningEffort: reasoningEffort }
 	}

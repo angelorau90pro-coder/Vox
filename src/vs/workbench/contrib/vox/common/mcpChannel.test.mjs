@@ -513,6 +513,36 @@ test('servizio: una lettura di mcp.json fallita (salvataggio a metà) si riprova
 	assert.equal(reads, 2, 'la lettura superata ha continuato a riprovare');
 	assert.equal(calls.length, 2);
 	assert.equal(svc._wakeConfigRetry, undefined);
+	// il guardiano di mcp.json: un errore nel salvataggio delle scelte si mostra fra gli errori MCP (prima era un
+	// rifiuto non gestito che nessuno vedeva)
+	svc._configRetryDelaysMs = [1, 1, 1];
+	svc.voxSettingsService.addMCPUserStateOfNames = async () => { throw new Error('impostazioni bloccate'); };
+	failures = 0;
+	const hadT = 't' in globalThis, oldT = globalThis.t;
+	globalThis.t = (english, ...parameters) => english.replace(/\{(\d+)\}/g, (_, i) => String(parameters[i]));
+	const error = console.error; console.error = () => { };
+	try {
+		await svc._refreshMCPServersReportingErrors();
+		assert.equal(errors.at(-1), 'Error refreshing MCP servers: impostazioni bloccate');
+		// un aggiornamento già superato da uno più recente non mostra il suo errore (riguardava il file di prima)
+		let rejectAdd;
+		svc.voxSettingsService.addMCPUserStateOfNames = () => new Promise((_, reject) => { rejectAdd = reject; });
+		const shown = errors.length;
+		const old = svc._refreshMCPServersReportingErrors();
+		for (let i = 0; i < 20 && !rejectAdd; i++) await new Promise(r => setTimeout(r, 0));
+		assert.equal(typeof rejectAdd, 'function', 'l\'aggiornamento non è arrivato al salvataggio delle scelte');
+		svc.voxSettingsService.addMCPUserStateOfNames = async () => { };
+		const newer = svc._refreshMCPServers();
+		rejectAdd(new Error('vecchio'));
+		await old; await newer;
+		assert.deepEqual(errors.slice(shown).filter(e => e !== undefined && e !== 'rotto'), [], 'mostrato l\'errore di un aggiornamento superato');
+	} finally {
+		console.error = error;
+		if (hadT) globalThis.t = oldT; else delete globalThis.t;
+	}
+	// e l'avvio e il guardiano usano proprio questo metodo
+	assert.match(serviceSource, /if \(!e\.contains\(mcpConfigUri\)\) return\r?\n\t\t\tawait this\._refreshMCPServersReportingErrors\(\);/);
+	assert.match(serviceSource, /await this\._addMCPConfigFileWatcher\(\);\r?\n\t\t\tawait this\._refreshMCPServersReportingErrors\(\);/);
 });
 
 test('canale: interruttore premuto dopo la fine dell\'aggiornamento corrente, mentre uno superato sta ancora finendo: la scelta si applica', { timeout: 60_000 }, async () => {

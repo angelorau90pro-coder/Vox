@@ -22,7 +22,7 @@ import { VOX_OPEN_SETTINGS_ACTION_ID } from '../../../voxSettingsPane.js';
 import { ChatMode, displayInfoOfProviderName, FeatureName, isFeatureNameDisabled } from '../../../../../../../workbench/contrib/vox/common/voxSettingsTypes.js';
 import { ICommandService } from '../../../../../../../platform/commands/common/commands.js';
 import { WarningBox } from '../vox-settings-tsx/WarningBox.js';
-import { getModelCapabilities, getIsReasoningEnabledState } from '../../../../common/modelCapabilities.js';
+import { getModelCapabilities, getIsReasoningEnabledState, validEffortOf } from '../../../../common/modelCapabilities.js';
 import { AlertTriangle, File, Ban, Check, ChevronRight, Dot, FileIcon, Pencil, Undo, Undo2, X, Flag, Copy as CopyIcon, Info, CirclePlus, Ellipsis, CircleEllipsis, Folder, ALargeSmall, TypeOutline, Text, FileText, FolderOpen, FolderTree, Search, FilePlus, Trash2, FilePen, FileCode, SquareTerminal, Terminal, TextSearch, BookMarked, ListChecks, Plug, Brain, Sparkles, ArrowUp, History, Lightbulb, BookOpen } from 'lucide-react';
 import { ChatMessage, CheckpointEntry, StagingSelectionItem, ToolMessage } from '../../../../common/chatThreadServiceTypes.js';
 import { approvalTypeOfBuiltinToolName, builtinToolsThatAlwaysAsk, BuiltinToolCallParams, BuiltinToolName, ToolName, LintErrorItem, ToolApprovalType, toolApprovalTypes, urisOfBuiltinToolParams } from '../../../../common/toolsServiceTypes.js';
@@ -199,12 +199,13 @@ const ReasoningOptionSlider = ({ featureName }: { featureName: FeatureName }) =>
 
 	if (reasoningBudgetSlider?.type === 'effort_slider') {
 
-		const { values, default: defaultVal } = reasoningBudgetSlider
+		const { values } = reasoningBudgetSlider
 
 		const min = canTurnOffReasoning ? -1 : 0
 		const max = values.length - 1
 
-		const currentEffort = voxSettingsState.optionsOfModelSelection[featureName][modelSelection.providerName]?.[modelSelection.modelName]?.reasoningEffort ?? defaultVal
+		// VOX: uno sforzo salvato che il cursore non offre vale il predefinito, come all'invio (validEffortOf)
+		const currentEffort = validEffortOf(reasoningBudgetSlider, voxSettingsState.optionsOfModelSelection[featureName][modelSelection.providerName]?.[modelSelection.modelName]?.reasoningEffort)
 		const valueIfOff = -1
 		const value = isReasoningEnabled && currentEffort ? values.indexOf(currentEffort) : valueIfOff
 

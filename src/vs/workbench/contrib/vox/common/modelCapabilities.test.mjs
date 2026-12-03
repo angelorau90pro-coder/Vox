@@ -6,7 +6,7 @@ import { test } from 'node:test';
 
 const source = await readFile(new URL('./modelCapabilities.ts', import.meta.url), 'utf8');
 const body = stripTypeScriptTypes(source.replace(/^import .*;\r?\n/gm, '')).replace(/^export /gm, '');
-const load = () => new Function(body + '; return { getModelCapabilities, setVoxLocalContextWindows, getReservedOutputTokenSpace, isVoxLocalCompletionModel, defaultProviderSettings, defaultModelsOfProvider };')();
+const load = () => new Function(body + '; return { getModelCapabilities, setVoxLocalContextWindows, getReservedOutputTokenSpace, getIsReasoningEnabledState, getSendableReasoningInfo, validEffortOf, isVoxLocalCompletionModel, defaultProviderSettings, defaultModelsOfProvider };')();
 
 test('IA locali: la finestra di contesto viene dal manifesto e una scelta più grande non la supera', () => {
 	const { getModelCapabilities, setVoxLocalContextWindows } = load();
@@ -101,17 +101,41 @@ test('IA locali: Inkling è riconosciuto (ruolo system, strumenti nativi, ragion
 	assert.equal(caps.supportsSystemMessage, 'system-role');
 	assert.equal(caps.specialToolFormat, 'openai-style');
 	assert.equal(caps.supportsFIM, false);
-	assert.deepEqual(caps.reasoningCapabilities, { supportsReasoning: true, canTurnOffReasoning: false, canIOReasoning: true });
+	assert.deepEqual(caps.reasoningCapabilities, { supportsReasoning: true, canTurnOffReasoning: false, canIOReasoning: true, reasoningSlider: { type: 'effort_slider', values: ['low', 'medium', 'high'], default: 'high' } });
 	assert.equal(caps.contextWindow, 65536);
 	assert.equal(caps.reservedOutputTokenSpace, 8192);
-	// spazio della risposta con il ragionamento attivo: come gpt-oss, l'altro modello locale con ragionamento sempre attivo
-	assert.equal(getReservedOutputTokenSpace('voxLocal', 'inkling-2-mini', { isReasoningEnabled: true, overridesOfModel: undefined }),
-		getReservedOutputTokenSpace('voxLocal', 'gpt-oss-20b', { isReasoningEnabled: true, overridesOfModel: undefined }));
+	// spazio della risposta con il ragionamento attivo: senza uno spazio apposta vale quello normale (prima era undefined)
+	for (const name of ['inkling-2-mini', 'gpt-oss-20b', 'qwen3.5-9b'])
+		assert.equal(getReservedOutputTokenSpace('voxLocal', name, { isReasoningEnabled: true, overridesOfModel: undefined }), 8192, name);
 	// il nome non distingue maiuscole e minuscole
 	assert.equal(getModelCapabilities('voxLocal', 'Inkling-2-Mini-UD-Q4', undefined).recognizedModelName, 'inkling');
 	assert.equal(getModelCapabilities('voxLocal', 'unsloth/inkling-2-mini', undefined).recognizedModelName, 'inkling');
 	// «inkling» dentro un'altra parola non basta
 	for (const name of ['sparklinkling-7b', 'twinkling']) assert.notEqual(getModelCapabilities('voxLocal', name, undefined).recognizedModelName, 'inkling', name);
+});
+
+test('IA locali: un modello che ragiona sempre resta acceso anche con uno «spento» salvato, e Inkling riceve lo sforzo scelto', () => {
+	const { getIsReasoningEnabledState, getSendableReasoningInfo, validEffortOf } = load();
+	const off = { reasoningEnabled: false };
+	for (const feature of ['Chat', 'Ctrl+K']) {
+		for (const name of ['inkling-2-mini', 'gpt-oss-20b']) assert.equal(getIsReasoningEnabledState(feature, 'voxLocal', name, off, undefined), true, `${feature} ${name}`);
+	}
+	// lo sforzo: il predefinito è «high» (0.9, come il template), la scelta salvata vale anche con lo «spento» salvato
+	assert.deepEqual(getSendableReasoningInfo('Chat', 'voxLocal', 'inkling-2-mini', undefined, undefined), { type: 'effort_slider_value', isReasoningEnabled: true, reasoningEffort: 'high' });
+	assert.deepEqual(getSendableReasoningInfo('Chat', 'voxLocal', 'inkling-2-mini', { reasoningEnabled: false, reasoningEffort: 'low' }, undefined), { type: 'effort_slider_value', isReasoningEnabled: true, reasoningEffort: 'low' });
+	// uno sforzo salvato che il cursore non offre (il template lo rifiuterebbe) vale il predefinito
+	for (const saved of ['max', 'xhigh', '', 'HIGH']) assert.deepEqual(getSendableReasoningInfo('Chat', 'voxLocal', 'inkling-2-mini', { reasoningEffort: saved }, undefined), { type: 'effort_slider_value', isReasoningEnabled: true, reasoningEffort: 'high' }, saved);
+	// un override scritto a mano che non dice `canTurnOffReasoning`: la scelta salvata vale ancora
+	const manual = { voxLocal: { 'mio-modello': { reasoningCapabilities: { supportsReasoning: true, canIOReasoning: true } } } };
+	assert.equal(getIsReasoningEnabledState('Chat', 'voxLocal', 'mio-modello', off, manual), false);
+	assert.equal(getIsReasoningEnabledState('Chat', 'voxLocal', 'mio-modello', undefined, manual), true);
+	// cursori scritti a mano e incoerenti: niente errori, e sempre un valore dell'elenco quando c'è
+	assert.equal(validEffortOf({ values: null, default: 'high' }, 'low'), 'high');
+	assert.equal(validEffortOf({ values: ['low', 'high'], default: 'max' }, undefined), 'low');
+	assert.equal(validEffortOf({ values: ['low', 'high'], default: 'max' }, 'high'), 'high');
+	assert.equal(validEffortOf({ values: ['low', 3, 'high'], default: 'high' }, 3), 'high');
+	// gli altri modelli locali non ricevono uno sforzo che il loro template forse non conosce
+	assert.equal(getSendableReasoningInfo('Chat', 'voxLocal', 'gpt-oss-20b', undefined, undefined), null);
 });
 
 test('IA locali: niente ruolo "developer" ereditato dal nome di un modello cloud (i template jinja locali conoscono "system")', () => {

@@ -180,12 +180,12 @@ test('strumenti nativi: una sola chiamata per risposta, chiesta a llama-server c
 	// e la richiesta le porta davvero (le opzioni comprendono nativeToolsObj)
 	assert.match(impl, /stream_options: \{ include_usage: true \},[\s\S]{0,80}\.\.\.nativeToolsObj,/);
 	// e le opzioni aggiuntive del modello (scelte dall'utente) non lo rimettono a vero: il valore falso viene dopo
-	assert.match(impl, /\.\.\.nativeToolsObj,\s*\.\.\.additionalOpenAIPayload,[\s\S]{0,200}\.\.\.\('tools' in nativeToolsObj \? \{ parallel_tool_calls: false \} : \{\}\),\s*(\/\/[^\n]*\s*)?\}/);
+	assert.match(impl, /\.\.\.nativeToolsObj,\s*\.\.\.reasoningPayload,\s*\.\.\.additionalOpenAIPayload,[\s\S]{0,400}\.\.\.\('tools' in nativeToolsObj \|\| payloadHasTools \? \{ parallel_tool_calls: false \} : \{\}\),\s*(\/\/[^\n]*\s*)?\}/);
 	// il pezzo vero che costruisce le opzioni, eseguito: con e senza strumenti nativi, con un override che chiede `true`
 	const from = impl.indexOf('const nativeToolsObj ='), to = impl.indexOf('\n\t}\n', impl.indexOf('const options: OpenAI.Chat.Completions.ChatCompletionCreateParamsStreaming', from)) + 3;
 	assert.ok(from > 0 && to > from);
 	const piece = stripTypeScriptTypes(impl.slice(from, to).replace(/\n\t\/\/ instance\n\tconst openai: OpenAI = [^\n]*\n/, '\n')).replace(/: OpenAI\.Chat\.Completions\.ChatCompletionCreateParamsStreaming/, '');
-	const build = new Function('potentialTools', 'specialToolFormat', 'additionalOpenAIPayload', 'modelName', 'messages', piece + '; return options;');
+	const build = new Function('potentialTools', 'specialToolFormat', 'additionalOpenAIPayload', 'modelName', 'messages', 'reasoningPayload', piece + '; return options;');
 	const tools = [{ type: 'function', function: { name: 'read_file' } }];
 	const withOverride = build(tools, 'openai-style', { parallel_tool_calls: true, altro: 'x' }, 'm', []);
 	assert.equal(withOverride.parallel_tool_calls, false);
@@ -198,6 +198,20 @@ test('strumenti nativi: una sola chiamata per risposta, chiesta a llama-server c
 		assert.equal('tools' in options, false);
 		assert.equal('parallel_tool_calls' in options, false);
 	}
+	// strumenti messi dalle opzioni aggiuntive su un modello senza strumenti nativi: anche lì una sola chiamata
+	for (const [t, f] of [[undefined, 'openai-style'], [tools, undefined]]) {
+		const options = build(t, f, { tools: [{ type: 'function', function: { name: 'mio' } }], parallel_tool_calls: true }, 'm', []);
+		assert.equal(options.parallel_tool_calls, false);
+		assert.equal(options.tools[0].function.name, 'mio');
+	}
+	// opzioni aggiuntive che non sono un oggetto (le impostazioni accettano qualunque JSON): la richiesta parte lo stesso
+	for (const payload of [false, 'testo', 3, null]) assert.equal('parallel_tool_calls' in build(undefined, undefined, payload, 'm', []), false, String(payload));
+	// lo sforzo del ragionamento sta nel corpo della richiesta (prima andava solo al costruttore dell'SDK, che non lo
+	// manda), e un valore scelto nelle opzioni aggiuntive del modello vince
+	assert.equal(build(tools, 'openai-style', undefined, 'm', [], { reasoning_effort: 'low' }).reasoning_effort, 'low');
+	assert.equal(build(tools, 'openai-style', { reasoning_effort: 'medium' }, 'm', [], { reasoning_effort: 'low' }).reasoning_effort, 'medium');
+	assert.equal('reasoning_effort' in build(tools, 'openai-style', undefined, 'm', [], null), false);
+	assert.match(impl, /const reasoningPayload = providerReasoningIOSettings\?\.input\?\.includeInPayload\?\.\(reasoningInfo\)/);
 });
 
 test('strumenti nativi: invio, spazio per il prompt e pannello usano la stessa funzione', async () => {
