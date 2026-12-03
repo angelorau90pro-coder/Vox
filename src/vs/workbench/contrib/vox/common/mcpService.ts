@@ -273,17 +273,36 @@ class MCPService extends Disposable implements IMCPService {
 	// vecchia dopo quella nuova, o cancellare la scelta salvata di un server ancora in mcp.json
 	private _refreshMCPServers(): Promise<void> {
 		const refreshSeq = ++this._refreshSeq
+		this._wakeConfigRetry?.() // una lettura superata in attesa di riprovare lascia subito il posto a questa
 		const run = this._refreshQueue.then(() => this._refreshMCPServersInOrder(refreshSeq))
 		this._refreshQueue = run.catch(() => { })
 		return run
 	}
+
+	// attese prima dei nuovi tentativi di una lettura di mcp.json fallita (in tutto circa 3 secondi)
+	private readonly _configRetryDelaysMs: readonly number[] = [250, 750, 2000]
+	private _wakeConfigRetry: (() => void) | undefined = undefined
 
 	private async _refreshMCPServersInOrder(refreshSeq: number): Promise<void> {
 		if (refreshSeq !== this._refreshSeq) return
 
 		this._setHasError(undefined)
 
-		const newConfigFileJSON = await this._parseMCPConfigFile();
+		let newConfigFileJSON = await this._parseMCPConfigFile();
+		// VOX: una lettura fallita si riprova qualche volta: un salvataggio a metà (editor che scrive il file in due tempi)
+		// faceva fallire la lettura più recente, che aveva già superato quella valida, e al canale non arrivava niente.
+		// Ogni tentativo si ferma se nel frattempo è partita una lettura più recente
+		for (const waitMs of this._configRetryDelaysMs) {
+			if (newConfigFileJSON || refreshSeq !== this._refreshSeq) break
+			await new Promise<void>(resolve => {
+				const timer = setTimeout(() => wake(), waitMs)
+				const wake = () => { clearTimeout(timer); if (this._wakeConfigRetry === wake) this._wakeConfigRetry = undefined; resolve() }
+				this._wakeConfigRetry = wake
+			})
+			if (refreshSeq !== this._refreshSeq) return
+			newConfigFileJSON = await this._parseMCPConfigFile();
+			if (newConfigFileJSON) this._setHasError(undefined)
+		}
 		if (refreshSeq !== this._refreshSeq) return
 		if (!newConfigFileJSON) { console.log(`Not setting state: MCP config file not found`); return }
 		if (!newConfigFileJSON?.mcpServers) { console.log(`Not setting state: MCP config file did not have an 'mcpServers' field`); return }

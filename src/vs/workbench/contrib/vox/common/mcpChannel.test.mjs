@@ -471,6 +471,50 @@ test('servizio: un server tolto da mcp.json mentre si riavvia risulta fra i tolt
 	assert.deepEqual(saved.at(-1), { altro: { isOn: true } });
 });
 
+test('servizio: una lettura di mcp.json fallita (salvataggio a metà) si riprova e la configurazione arriva al canale', async () => {
+	// Due salvataggi ravvicinati: la lettura del primo (valida) è superata da quella del secondo, che trova il file a metà
+	// e fallisce. Prima al canale non arrivava niente finché mcp.json non veniva salvato di nuovo.
+	const start = serviceSource.indexOf('\t// VOX: le letture di mcp.json vanno in fila');
+	const end = serviceSource.indexOf('\t// VOX: il processo principale non ha confermato', start);
+	assert.ok(start > 0 && end > start, 'forma di _refreshMCPServers cambiata: aggiornare il test');
+	const S = new Function(`${stripTypeScriptTypes(`class S {\n${serviceSource.slice(start, end)}\n}`)}\nreturn S;`)();
+	const svc = new S(), calls = [], errors = [];
+	const config = { mcpServers: { srv: { command: 'x' } } };
+	let reads = 0, failures = 1;
+	Object.assign(svc, {
+		state: { mcpServerOfName: {} }, _lastConfigFileNames: [], _pendingConfigFileNames: new Map(), _refreshSeq: 0, _confirmedRefreshSeq: 0, _refreshQueue: Promise.resolve(),
+		_configRetryDelaysMs: [1, 1, 1],
+		_setHasError(e) { errors.push(e); }, _failLoading() { },
+		_parseMCPConfigFile: async () => { reads++; if (failures-- > 0) { svc._setHasError('rotto'); return null; } return config; },
+		_setMCPServerState(name, server) { if (server) this.state.mcpServerOfName[name] = server; else delete this.state.mcpServerOfName[name]; },
+		voxSettingsService: { state: { mcpUserStateOfName: {} }, addMCPUserStateOfNames: async () => { }, removeMCPUserStateOfNames: async () => { } },
+		channel: { call: (command, params) => { calls.push(params); return Promise.resolve(true); } },
+	});
+	await svc._refreshMCPServers();
+	assert.equal(reads, 2);
+	assert.equal(calls.length, 1, 'la lettura riuscita al secondo tentativo non è arrivata al canale');
+	assert.deepEqual(calls[0].mcpConfigFileJSON, config);
+	assert.equal(errors.at(-1), undefined, 'l\'errore del tentativo fallito è rimasto mostrato');
+	// un file davvero rotto: i tentativi sono limitati e l'errore resta
+	failures = Infinity; reads = 0;
+	await svc._refreshMCPServers();
+	assert.equal(reads, 1 + svc._configRetryDelaysMs.length);
+	assert.equal(calls.length, 1);
+	assert.equal(errors.at(-1), 'rotto');
+	// un salvataggio nuovo durante l'attesa: i tentativi della lettura superata si fermano e resta solo quella nuova
+	// e senza aspettare la fine dell'attesa: la lettura nuova arriva al canale subito
+	svc._configRetryDelaysMs = [5000, 5000, 5000];
+	failures = 1; reads = 0;
+	const old = svc._refreshMCPServers();
+	await new Promise(r => setTimeout(r, 10));
+	const t0 = Date.now();
+	await svc._refreshMCPServers(); await old;
+	assert.ok(Date.now() - t0 < 1000, `la lettura nuova ha aspettato l'attesa di quella superata (${Date.now() - t0} ms)`);
+	assert.equal(reads, 2, 'la lettura superata ha continuato a riprovare');
+	assert.equal(calls.length, 2);
+	assert.equal(svc._wakeConfigRetry, undefined);
+});
+
 test('canale: interruttore premuto dopo la fine dell\'aggiornamento corrente, mentre uno superato sta ancora finendo: la scelta si applica', { timeout: 60_000 }, async () => {
 	const channel = new MCPChannel();
 	const events = serverEvents(channel);

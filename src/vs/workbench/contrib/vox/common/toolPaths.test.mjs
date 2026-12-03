@@ -610,7 +610,7 @@ test('editCodeService: salvataggio automatico sospeso mentre Vox scrive nel file
 });
 
 test('editCodeService: dopo un errore si annulla la modifica di Vox solo se è l\'ultima cosa fatta nel file', async () => {
-	const S = await editCodeMethods('\t// Restituisce falso se non ha annullato niente.\n\t_undoHistory(', '\n\n\n\t// VOX: dopo un\'interruzione la riscrittura non chiude la sessione');
+	const S = await editCodeMethods('\t_undoHistory(uri: URI', '\n\n\n\t// VOX: dopo un\'interruzione la riscrittura non chiude la sessione');
 	const uri = { fsPath: 'C:\\progetto\\a.ts' };
 	const elt = label => ({ label });
 	// una cronologia vera in piccolo: «annulla» sposta la cima di past in future (o viene rifiutato)
@@ -676,12 +676,46 @@ test('editCodeService: dopo un errore si annulla la modifica di Vox solo se è l
 		assert.deepEqual([ctrlK._linkedStreamingDiffZone, fired, deleted, refreshed], [null, [7], [7], [uri.fsPath]]);
 		assert.equal(altraCtrlK._linkedStreamingDiffZone, 9, 'scollegata una zona Ctrl+K di un\'altra modifica');
 	}
+	// interrotta con un annullamento tentato: rifiutato o fallito, a tentativo finito Ctrl+K si chiude lo stesso (prima
+	// restava «in corso»); riuscito, le zone tornano scollegate e non si chiude niente
+	for (const [how, undo, restored] of [
+		['rifiutato', () => Promise.resolve(), false],
+		['fallito', () => Promise.reject(new Error('rotto')), false],
+		['eccezione', () => { throw new Error('rotto'); }, false],
+		['riuscito', () => Promise.resolve(), true],
+	]) {
+		const svc = new S(), closed = [];
+		const ctrlK = { type: 'CtrlKZone', diffareaid: 7, _linkedStreamingDiffZone: 3 }, altraCtrlK = { type: 'CtrlKZone', diffareaid: 8, _linkedStreamingDiffZone: 9 };
+		const vox = elt('Vox');
+		Object.assign(svc, {
+			_rollbackOfFsPath: new Map(),
+			diffAreasOfURI: { [uri.fsPath]: new Set(['3', '7', '8']) },
+			diffAreaOfId: { 3: { type: 'DiffZone', diffareaid: 3 }, 7: ctrlK, 8: altraCtrlK },
+			_undoRedoService: {
+				getElements: () => ({ past: [vox], future: [] }),
+				undo: () => { const r = undo(); if (restored) ctrlK._linkedStreamingDiffZone = null; return r; },
+			},
+			_closeInterruptedWithoutUndo: (u, ids) => closed.push([u.fsPath, ids]),
+		});
+		assert.equal(svc._undoHistory(uri, [vox], [3]), true, how);
+		assert.deepEqual(closed, [], `${how}: chiuso prima della fine del tentativo`);
+		const error = console.error; console.error = () => { };
+		try {
+			await tick();
+			assert.deepEqual(closed, restored ? [] : [[uri.fsPath, [3]]], how);
+			// senza zone da chiudere (errori durante la modifica, non interruzioni) non si tocca niente
+			closed.length = 0;
+			ctrlK._linkedStreamingDiffZone = 3;
+			svc._undoHistory(uri, [vox]); await tick();
+			assert.deepEqual(closed, [], `${how}: chiuso senza zone indicate`);
+		} finally { console.error = error; }
+	}
 	// la voce di ogni zona: registrata alla nascita, tolta con la zona, usata dalle interruzioni
 	const src = (await read('../browser/editCodeService.ts')).replaceAll('\r\n', '\n');
 	assert.ok(src.includes('const diffZone = this._addDiffArea(adding)\n\t\tthis._historyEltOfDiffZoneId.set(diffZone.diffareaid, historyElt)\n'));
 	assert.ok(src.includes('delete this.diffAreaOfId[diffZone.diffareaid]\n\t\tthis._historyEltOfDiffZoneId.delete(diffZone.diffareaid)\n'));
-	assert.ok(src.includes('if (!this._undoHistory(linkedStreamingDiffZone._URI, historyElt ? [historyElt] : []))\n\t\t\tthis._closeInterruptedWithoutUndo(linkedStreamingDiffZone._URI, [linkedStreamingDiffZone.diffareaid])'));
-	assert.ok(src.includes('const undone = this._undoHistory(uri, historyElts)\n\t\t// brute force for now is OK'));
+	assert.ok(src.includes('if (!this._undoHistory(linkedStreamingDiffZone._URI, historyElt ? [historyElt] : [], [linkedStreamingDiffZone.diffareaid]))\n\t\t\tthis._closeInterruptedWithoutUndo(linkedStreamingDiffZone._URI, [linkedStreamingDiffZone.diffareaid])'));
+	assert.ok(src.includes('const undone = this._undoHistory(uri, historyElts, streamingIds)\n\t\t// brute force for now is OK'));
 	assert.ok(src.includes('\t\tif (!undone) this._closeInterruptedWithoutUndo(uri, streamingIds)\n\t}'));
 	assert.equal(src.match(/this\._undoHistory\(/g)?.length, 6);
 });

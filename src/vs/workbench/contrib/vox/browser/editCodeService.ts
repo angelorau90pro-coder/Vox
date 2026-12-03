@@ -2156,8 +2156,10 @@ class EditCodeService extends Disposable implements IEditCodeService {
 	// differenze in vista, che l'utente può rifiutare o togliere con «annulla». Annullare più passi fino alla modifica di
 	// Vox (provato e scartato) rendeva incoerente «ripeti» e poteva annullare operazioni fatte su più file. Una modifica
 	// già annullata non fa annullare altro; senza voci note (caso che non dovrebbe capitare) si annulla la cima, come prima.
-	// Restituisce falso se non ha annullato niente.
-	_undoHistory(uri: URI, historyElts: readonly IUndoRedoElement[]): boolean {
+	// Restituisce falso se non ha annullato niente. Con `closeAfter` (le zone interrotte), a tentativo finito le zone Ctrl+K
+	// ancora collegate si chiudono: l'annullamento riuscito le ripristina scollegate, ma uno rifiutato o fallito le lasciava
+	// «in corso» e la richiesta non si poteva rimandare.
+	_undoHistory(uri: URI, historyElts: readonly IUndoRedoElement[], closeAfter: readonly number[] = []): boolean {
 		const fsPath = uri.fsPath
 		if (historyElts.length > 0) {
 			const { past } = this._undoRedoService.getElements(uri)
@@ -2169,7 +2171,14 @@ class EditCodeService extends Disposable implements IEditCodeService {
 		try { started = this._undoRedoService.undo(uri) } catch (e) { started = Promise.reject(e) }
 		const rollback: Promise<void> = Promise.resolve(started)
 			.catch(e => { console.error('Vox: undoing the edit failed', e) })
-			.then(() => { if (this._rollbackOfFsPath.get(fsPath) === rollback) this._rollbackOfFsPath.delete(fsPath) })
+			.then(() => {
+				if (this._rollbackOfFsPath.get(fsPath) === rollback) this._rollbackOfFsPath.delete(fsPath)
+				const stillLinked = closeAfter.length > 0 && [...this.diffAreasOfURI[fsPath] || []].some(id => {
+					const area = this.diffAreaOfId[id]
+					return area?.type === 'CtrlKZone' && area._linkedStreamingDiffZone !== null && closeAfter.includes(area._linkedStreamingDiffZone)
+				})
+				if (stillLinked) this._closeInterruptedWithoutUndo(uri, closeAfter)
+			})
 		this._rollbackOfFsPath.set(fsPath, rollback)
 		return true
 	}
@@ -2224,7 +2233,7 @@ class EditCodeService extends Disposable implements IEditCodeService {
 
 		const historyElt = this._historyEltOfDiffZoneId.get(linkedStreamingDiffZone.diffareaid)
 		this._stopIfStreaming(linkedStreamingDiffZone)
-		if (!this._undoHistory(linkedStreamingDiffZone._URI, historyElt ? [historyElt] : []))
+		if (!this._undoHistory(linkedStreamingDiffZone._URI, historyElt ? [historyElt] : [], [linkedStreamingDiffZone.diffareaid]))
 			this._closeInterruptedWithoutUndo(linkedStreamingDiffZone._URI, [linkedStreamingDiffZone.diffareaid])
 	}
 
@@ -2239,7 +2248,7 @@ class EditCodeService extends Disposable implements IEditCodeService {
 			const historyElt = this._historyEltOfDiffZoneId.get(diffArea.diffareaid)
 			if (historyElt) historyElts.push(historyElt)
 		}
-		const undone = this._undoHistory(uri, historyElts)
+		const undone = this._undoHistory(uri, historyElts, streamingIds)
 		// brute force for now is OK
 		for (const diffareaid of this.diffAreasOfURI[uri.fsPath] || []) {
 			const diffArea = this.diffAreaOfId[diffareaid]

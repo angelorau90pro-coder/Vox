@@ -151,7 +151,10 @@ const _sendOpenAICompatibleChat = async ({ messages, onText, onFinalMessage, onE
 		stream_options: { include_usage: true },
 		...({ timings_per_token: true } as {}),
 		...nativeToolsObj,
-		...additionalOpenAIPayload
+		...additionalOpenAIPayload,
+		// dopo le opzioni aggiuntive del modello: un `parallel_tool_calls` scelto lì non può riattivare le chiamate
+		// multiple che Vox non esegue
+		...('tools' in nativeToolsObj ? { parallel_tool_calls: false } : {}),
 		// max_completion_tokens: maxTokens,
 	}
 
