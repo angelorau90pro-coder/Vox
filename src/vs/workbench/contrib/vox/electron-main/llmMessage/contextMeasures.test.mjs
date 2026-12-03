@@ -172,6 +172,15 @@ test('strumenti nativi: la forma è quella del formato OpenAI, e i caratteri son
 	assert.equal(nativeToolsCharsOf(undefined), 0);
 });
 
+test('strumenti nativi: una sola chiamata per risposta, chiesta a llama-server con parallel_tool_calls falso', async () => {
+	const impl = await readFile(new URL('./sendLLMMessage.impl.ts', import.meta.url), 'utf8');
+	// Vox legge solo la chiamata con indice 0: con gli strumenti nativi deve chiedere che non ne arrivino altre
+	assert.match(impl, /if \(index !== 0\) continue/);
+	assert.match(impl, /\{ tools: potentialTools, parallel_tool_calls: false \} as const/);
+	// e la richiesta le porta davvero (le opzioni comprendono nativeToolsObj)
+	assert.match(impl, /stream_options: \{ include_usage: true \},[\s\S]{0,80}\.\.\.nativeToolsObj,/);
+});
+
 test('strumenti nativi: invio, spazio per il prompt e pannello usano la stessa funzione', async () => {
 	const impl = await readFile(new URL('./sendLLMMessage.impl.ts', import.meta.url), 'utf8');
 	assert.match(impl, /const toOpenAICompatibleTool = \(toolInfo: InternalToolInfo\) => openAICompatibleToolOf\(toolInfo\) satisfies OpenAI\.Chat\.Completions\.ChatCompletionTool/);

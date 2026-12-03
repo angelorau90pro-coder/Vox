@@ -273,6 +273,15 @@ const openSourceModelOptions_assumingOAICompat = {
 		reasoningCapabilities: { supportsReasoning: true, canTurnOffReasoning: true, canIOReasoning: true, openSourceThinkTags: ['<think>', '</think>'] },
 		contextWindow: 32_768, reservedOutputTokenSpace: 8_192,
 	},
+	// Inkling: il template jinja ha ruolo system, strumenti nativi e ragionamento sempre attivo, che
+	// llama-server restituisce in `reasoning_content` (i suoi marcatori non sono `<think>`)
+	'inkling': {
+		supportsFIM: false,
+		supportsSystemMessage: 'system-role',
+		specialToolFormat: 'openai-style',
+		reasoningCapabilities: { supportsReasoning: true, canTurnOffReasoning: false, canIOReasoning: true },
+		contextWindow: 32_768, reservedOutputTokenSpace: 8_192,
+	},
 } as const satisfies { [s: string]: Partial<VoxStaticModelInfo> }
 
 
@@ -331,6 +340,7 @@ const extensiveModelOptionsFallback: VoxStaticProviderInfo['modelOptionsFallback
 
 
 	if (lower.includes('gpt-oss')) return toFallback(openSourceModelOptions_assumingOAICompat, 'gpt-oss')
+	if (/(^|[^a-z])inkling/.test(lower)) return toFallback(openSourceModelOptions_assumingOAICompat, 'inkling')
 
 
 	if (Object.keys(openSourceModelOptions_assumingOAICompat).map(k => k.toLowerCase()).includes(lower))

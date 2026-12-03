@@ -92,6 +92,28 @@ test('IA locali: il formato degli strumenti non viene dal nome del modello (solo
 	assert.equal(getModelCapabilities('voxLocal', 'mio-modello', { voxLocal: { 'mio-modello': { specialToolFormat: 'openai-style' } } }).specialToolFormat, 'openai-style');
 });
 
+test('IA locali: Inkling è riconosciuto (ruolo system, strumenti nativi, ragionamento) e il contesto resta quello del manifesto', () => {
+	const { getModelCapabilities, setVoxLocalContextWindows, getReservedOutputTokenSpace } = load();
+	setVoxLocalContextWindows([{ name: 'inkling-2-mini', contextWindow: 65536, uso: 'chat' }]);
+	const caps = getModelCapabilities('voxLocal', 'inkling-2-mini', undefined);
+	assert.equal(caps.isUnrecognizedModel, false);
+	assert.equal(caps.recognizedModelName, 'inkling');
+	assert.equal(caps.supportsSystemMessage, 'system-role');
+	assert.equal(caps.specialToolFormat, 'openai-style');
+	assert.equal(caps.supportsFIM, false);
+	assert.deepEqual(caps.reasoningCapabilities, { supportsReasoning: true, canTurnOffReasoning: false, canIOReasoning: true });
+	assert.equal(caps.contextWindow, 65536);
+	assert.equal(caps.reservedOutputTokenSpace, 8192);
+	// spazio della risposta con il ragionamento attivo: come gpt-oss, l'altro modello locale con ragionamento sempre attivo
+	assert.equal(getReservedOutputTokenSpace('voxLocal', 'inkling-2-mini', { isReasoningEnabled: true, overridesOfModel: undefined }),
+		getReservedOutputTokenSpace('voxLocal', 'gpt-oss-20b', { isReasoningEnabled: true, overridesOfModel: undefined }));
+	// il nome non distingue maiuscole e minuscole
+	assert.equal(getModelCapabilities('voxLocal', 'Inkling-2-Mini-UD-Q4', undefined).recognizedModelName, 'inkling');
+	assert.equal(getModelCapabilities('voxLocal', 'unsloth/inkling-2-mini', undefined).recognizedModelName, 'inkling');
+	// «inkling» dentro un'altra parola non basta
+	for (const name of ['sparklinkling-7b', 'twinkling']) assert.notEqual(getModelCapabilities('voxLocal', name, undefined).recognizedModelName, 'inkling', name);
+});
+
 test('IA locali: niente ruolo "developer" ereditato dal nome di un modello cloud (i template jinja locali conoscono "system")', () => {
 	const { getModelCapabilities } = load();
 	// un GGUF con il nome di un modello cloud non prende il ruolo developer: resta system, o nessuno se il nome è sconosciuto

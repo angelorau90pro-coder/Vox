@@ -133,8 +133,11 @@ const _sendOpenAICompatibleChat = async ({ messages, onText, onFinalMessage, onE
 
 	// tools
 	const potentialTools = openAITools(chatMode, mcpTools)
+	// Vox esegue una sola chiamata a uno strumento per risposta (sotto si legge solo quella con indice 0): senza
+	// `parallel_tool_calls: false` llama-server lascia che i modelli che lo sanno fare (Inkling, per esempio) ne
+	// mandino più d'una insieme, e le successive alla prima andrebbero perse senza avviso.
 	const nativeToolsObj = potentialTools && specialToolFormat === 'openai-style' ?
-		{ tools: potentialTools } as const
+		{ tools: potentialTools, parallel_tool_calls: false } as const
 		: {}
 
 	// instance
