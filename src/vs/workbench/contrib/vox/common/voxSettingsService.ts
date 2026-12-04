@@ -12,11 +12,11 @@ import { registerSingleton, InstantiationType } from '../../../../platform/insta
 import { createDecorator } from '../../../../platform/instantiation/common/instantiation.js';
 import { IStorageService, StorageScope, StorageTarget } from '../../../../platform/storage/common/storage.js';
 import { getModelCapabilities, isVoxLocalCompletionModel, ModelOverrides, setVoxLocalContextWindows } from './modelCapabilities.js';
-import { cleanRemovedProviders, RemovedModelSelection, RemovedProvidersCleanup } from './removedProviders.js';
+import { cleanRemovedProviders, RemovedProvidersCleanup } from './removedProviders.js';
 import { parseRemovedProvidersNotice, removedProvidersNoticeOf, RemovedProvidersNotice, withCurrentReplacements } from './removedProvidersNotice.js';
 import { VOX_LOCAL_COMPLETION_MODELS_KEY, VOX_LOCAL_CONTEXT_WINDOWS_KEY, VOX_REMOVED_PROVIDERS_NOTICE_KEY, VOX_SETTINGS_STORAGE_KEY } from './storageKeys.js';
 import { parseSavedVoxLocalModelInfo } from './voxLocalModelInfo.js';
-import { splitCliAgentModel, defaultSettingsOfProvider, FeatureName, ProviderName, ModelSelectionOfFeature, SettingsOfProvider, SettingName, providerNames, ModelSelection, modelSelectionsEqual, featureNames, VoxStatefulModelInfo, GlobalSettings, GlobalSettingName, defaultGlobalSettings, ModelSelectionOptions, OptionsOfModelSelection, ChatMode, OverridesOfModel, defaultOverridesOfModel, MCPUserStateOfName as MCPUserStateOfName, MCPUserState } from './voxSettingsTypes.js';
+import { defaultSettingsOfProvider, FeatureName, ProviderName, ModelSelectionOfFeature, SettingsOfProvider, SettingName, providerNames, ModelSelection, modelSelectionsEqual, featureNames, VoxStatefulModelInfo, GlobalSettings, GlobalSettingName, defaultGlobalSettings, ModelSelectionOptions, OptionsOfModelSelection, ChatMode, OverridesOfModel, defaultOverridesOfModel, MCPUserStateOfName as MCPUserStateOfName, MCPUserState } from './voxSettingsTypes.js';
 
 
 // name is the name in the dropdown
@@ -47,7 +47,6 @@ export type VoxSettingsState = {
 	readonly overridesOfModel: OverridesOfModel;
 	readonly globalSettings: GlobalSettings;
 	readonly mcpUserStateOfName: MCPUserStateOfName; // user-controlled state of MCP servers
-	readonly lastModelOfCliAgent: Record<string, string>;
 
 	readonly _modelOptions: ModelOption[] // computed based on the two above items
 }
@@ -176,10 +175,10 @@ const _validatedModelState = (state: Omit<VoxSettingsState, '_modelOptions'>): V
 	for (const providerName of providerNames) {
 		const settingsAtProvider = newSettingsOfProvider[providerName]
 
-		// cliAgent funziona senza campi obbligatori (i comandi si trovano da soli). voxLocal è configurato quando c'è una
-		// cartella (scelta dall'utente o salvata dal primo rilevamento riuscito) o un modello rilevato: chi non ha le IA
+		// voxLocal è configurato quando c'è una cartella
+		// (scelta dall'utente o salvata dal primo rilevamento riuscito) o un modello rilevato: chi non ha le IA
 		// locali non lo vede come un fornitore in errore. Il rilevamento all'avvio parte comunque (refreshModelService).
-		const didFillInProviderSettings = providerName === 'cliAgent' || isVoxLocalConfigured(newSettingsOfProvider.voxLocal)
+		const didFillInProviderSettings = isVoxLocalConfigured(newSettingsOfProvider.voxLocal)
 
 		if (didFillInProviderSettings === settingsAtProvider._didFillInProviderSettings) continue
 
@@ -215,23 +214,14 @@ const _validatedModelState = (state: Omit<VoxSettingsState, '_modelOptions'>): V
 		const modelOptionsForThisFeature = newModelOptions.filter((o) => filter(o.selection, filterOpts))
 
 		const modelSelectionAtFeature = newModelSelectionOfFeature[featureName]
-		const selnIdx = modelSelectionAtFeature === null ? -1 : modelOptionsForThisFeature.findIndex(m => {
-			if (modelSelectionsEqual(m.selection, modelSelectionAtFeature)) return true
-			if (modelSelectionAtFeature.providerName === 'cliAgent' && m.selection.providerName === 'cliAgent') {
-				const configured = newSettingsOfProvider.cliAgent.models.find(m => m.modelName === modelSelectionAtFeature.modelName)
-				return !configured && m.selection.modelName === splitCliAgentModel(modelSelectionAtFeature.modelName).agent
-			}
-			return false
-		})
+		const selnIdx = modelSelectionAtFeature === null ? -1 : modelOptionsForThisFeature.findIndex(m => modelSelectionsEqual(m.selection, modelSelectionAtFeature))
 
 		if (selnIdx !== -1) continue // no longer in list, so update to 1st in list or null
 
-		// Ripiego: solo su un modello delle IA locali. Su una IA in CLI non si ripiega mai da soli: chi ha scelto un
-		// modello locale non deve trovarsi le richieste inviate a un servizio esterno perché la cartella non risponde.
-		// L'unica eccezione è il passaggio dai fornitori tolti (`withCliFallbackForRemovedSelections`), che lo dice all'utente.
+		// Ripiego: il primo modello delle IA locali adatto a questa funzione, o nessuno.
 		newModelSelectionOfFeature = {
 			...newModelSelectionOfFeature,
-			[featureName]: modelOptionsForThisFeature.find(o => o.selection.providerName !== 'cliAgent')?.selection ?? null
+			[featureName]: modelOptionsForThisFeature[0]?.selection ?? null
 		}
 	}
 
@@ -247,21 +237,6 @@ const _validatedModelState = (state: Omit<VoxSettingsState, '_modelOptions'>): V
 	return newState
 }
 
-// Passaggio dai fornitori tolti: una funzione il cui modello era di un fornitore tolto e che non ha trovato un
-// modello delle IA locali passa alla prima IA in CLI visibile adatta a quella funzione (il completamento automatico
-// no: le CLI non lo fanno). Vale solo per quelle funzioni e solo in quel momento; l'avviso lo dice all'utente.
-export const withCliFallbackForRemovedSelections = (state: VoxSettingsState, removedSelections: RemovedModelSelection[]): VoxSettingsState => {
-	let modelSelectionOfFeature = state.modelSelectionOfFeature
-	const filterOpts = { chatMode: state.globalSettings.chatMode, overridesOfModel: state.overridesOfModel }
-	for (const { featureName } of removedSelections) {
-		const feature = featureNames.find(name => name === featureName)
-		if (!feature || modelSelectionOfFeature[feature] !== null) continue // già sostituito con un modello locale
-		const option = state._modelOptions.find(o => o.selection.providerName === 'cliAgent' && modelFilterOfFeatureName[feature].filter(o.selection, filterOpts))
-		if (option) modelSelectionOfFeature = { ...modelSelectionOfFeature, [feature]: option.selection }
-	}
-	return modelSelectionOfFeature === state.modelSelectionOfFeature ? state : _validatedModelState({ ...state, modelSelectionOfFeature })
-}
-
 
 
 const defaultState = () => {
@@ -273,7 +248,6 @@ const defaultState = () => {
 		overridesOfModel: deepClone(defaultOverridesOfModel),
 		_modelOptions: [], // computed later
 		mcpUserStateOfName: {},
-		lastModelOfCliAgent: {},
 	}
 	return d
 }
@@ -291,9 +265,6 @@ class VoxSettingsService extends Disposable implements IVoxSettingsService {
 
 	state: VoxSettingsState;
 
-	// Funzioni passate a una IA in CLI perché, nel passaggio dai fornitori tolti, non c'era ancora un modello locale
-	// noto: si ricontrollano al primo rilevamento dei modelli locali (`_preferLocalToCliFallback`).
-	private _cliFallbackToRecheck: { feature: FeatureName, selection: ModelSelection }[] | null = null
 
 	private readonly _resolver: () => void
 	waitForInitState: Promise<void> // await this if you need a valid state initially
@@ -334,8 +305,8 @@ class VoxSettingsService extends Disposable implements IVoxSettingsService {
 			newState.settingsOfProvider[providerName] = { ...defaults.settingsOfProvider[providerName], ...newState.settingsOfProvider[providerName] } as any
 		}
 		const cleanup = cleanRemovedProviders(newState)
-		this._cliFallbackToRecheck = null
-		this.state = withCliFallbackForRemovedSelections(_validatedModelState(newState), cleanup.removedSelections)
+		delete (newState as { lastModelOfCliAgent?: unknown }).lastModelOfCliAgent // memoria delle IA in CLI, tolte
+		this.state = _validatedModelState(newState)
 		await this._storeState()
 		this._onDidChangeState.fire()
 		// Applica e messaggi di commit seguono la chat solo se l'utente lo ha scelto (come in `setGlobalSetting`)
@@ -357,8 +328,6 @@ class VoxSettingsService extends Disposable implements IVoxSettingsService {
 	takeRemovedProvidersNotice(): RemovedProvidersNotice | null {
 		const notice = parseRemovedProvidersNotice(this._storageService.get(VOX_REMOVED_PROVIDERS_NOTICE_KEY, StorageScope.APPLICATION))
 		this._storageService.remove(VOX_REMOVED_PROVIDERS_NOTICE_KEY, StorageScope.APPLICATION)
-		// da qui in poi i modelli scelti non cambiano più da soli: l'utente ha letto com'è andata
-		this._cliFallbackToRecheck = null
 		return notice && withCurrentReplacements(notice, featureName => this.state.modelSelectionOfFeature[featureName as FeatureName] ?? null)
 	}
 
@@ -390,33 +359,6 @@ class VoxSettingsService extends Disposable implements IVoxSettingsService {
 			console.error('Vox: a saved copy of the settings could not be cleaned', e)
 			return { cleaned: false, providersWithRemovedSecrets: [] }
 		}
-	}
-
-	// Passaggio dai fornitori tolti: i modelli locali si rilevano a finestra aperta. Se all'avvio non ce n'erano di
-	// salvati e una funzione è passata a una IA in CLI, al primo rilevamento prende il modello locale adatto, come
-	// avrebbe fatto se fosse stato già noto (prima un modello locale, altrimenti una CLI). Vale finché l'avviso non
-	// viene mostrato (`takeRemovedProvidersNotice`): un rilevamento che non trova ancora niente lascia la funzione in
-	// attesa del successivo. Una funzione per cui l'utente ha scelto un modello a mano non si tocca più
-	// (`setModelSelectionOfFeature` la toglie dall'elenco).
-	private _preferLocalToCliFallback() {
-		const pending = this._cliFallbackToRecheck
-		if (!pending || pending.length === 0) return
-		let modelSelectionOfFeature = this.state.modelSelectionOfFeature
-		const filterOpts = { chatMode: this.state.globalSettings.chatMode, overridesOfModel: this.state.overridesOfModel }
-		const stillPending: typeof pending = []
-		for (const item of pending) {
-			const { feature, selection } = item
-			const now = modelSelectionOfFeature[feature]
-			if (!now || !modelSelectionsEqual(now, selection)) continue
-			const local = this.state._modelOptions.find(o => o.selection.providerName === 'voxLocal' && modelFilterOfFeatureName[feature].filter(o.selection, filterOpts))
-			if (local) modelSelectionOfFeature = { ...modelSelectionOfFeature, [feature]: local.selection }
-			else stillPending.push(item)
-		}
-		this._cliFallbackToRecheck = stillPending
-		if (modelSelectionOfFeature === this.state.modelSelectionOfFeature) return
-		this.state = _validatedModelState({ ...this.state, modelSelectionOfFeature })
-		this._storeState().catch(e => console.error('Vox: the settings could not be saved', e))
-		this._onDidChangeState.fire()
 	}
 
 	// Dopo la pulizia dei fornitori tolti: le chiavi devono sparire subito dal disco (non al primo cambio di
@@ -457,7 +399,7 @@ class VoxSettingsService extends Disposable implements IVoxSettingsService {
 				readS.modelSelectionOfFeature['SCM'] = deepClone(readS.modelSelectionOfFeature['Chat'])
 				readS.optionsOfModelSelection['SCM'] = deepClone(readS.optionsOfModelSelection['Chat'])
 			}
-			// fornitori tolti (in cloud e server locali di terzi): via le chiavi API salvate e i modelli scelti da loro.
+			// fornitori tolti (in cloud, server locali di terzi e IA in CLI): via le chiavi API salvate e i modelli scelti da loro.
 			// Dopo la copia qui sopra: così una funzione senza modello che lo eredita dalla chat viene ripulita e sostituita
 			// come la chat, e una che ne aveva uno suo non prende quello della chat al posto di un modello locale.
 			cleanup = cleanRemovedProviders(readS)
@@ -490,7 +432,6 @@ class VoxSettingsService extends Disposable implements IVoxSettingsService {
 				modelSelectionOfFeature: { ...defaults.modelSelectionOfFeature, ...readS.modelSelectionOfFeature },
 				optionsOfModelSelection: { ...defaults.optionsOfModelSelection, ...readS.optionsOfModelSelection },
 				globalSettings: { ...defaults.globalSettings, ...readS.globalSettings },
-				lastModelOfCliAgent: { ...readS.lastModelOfCliAgent },
 				mcpUserStateOfName: { ...readS.mcpUserStateOfName },
 			}
 
@@ -518,15 +459,8 @@ class VoxSettingsService extends Disposable implements IVoxSettingsService {
 				}
 			}
 
-			for (const fn of featureNames) {
-				const sel = readS.modelSelectionOfFeature?.[fn];
-				if (sel && sel.providerName === 'cliAgent') {
-					const { agent, subModel } = splitCliAgentModel(sel.modelName);
-					if (!Object.hasOwn(readS.lastModelOfCliAgent, agent)) {
-						readS = { ...readS, lastModelOfCliAgent: { ...readS.lastModelOfCliAgent, [agent]: subModel } };
-					}
-				}
-			}
+			// memoria dell'ultimo modello scelto per ogni IA in CLI: le IA in CLI sono state tolte
+			delete (readS as { lastModelOfCliAgent?: unknown }).lastModelOfCliAgent
 		}
 
 		catch (e) {
@@ -538,12 +472,6 @@ class VoxSettingsService extends Disposable implements IVoxSettingsService {
 		this.state = readS
 		this.state = _stateWithMergedDefaultModels(this.state)
 		this.state = _validatedModelState(this.state);
-		this.state = withCliFallbackForRemovedSelections(this.state, cleanup.removedSelections)
-		this._cliFallbackToRecheck = cleanup.removedSelections.flatMap(({ featureName }) => {
-			const feature = featureNames.find(name => name === featureName)
-			const selection = feature && this.state.modelSelectionOfFeature[feature]
-			return feature && selection && selection.providerName === 'cliAgent' ? [{ feature, selection }] : []
-		})
 
 		if (unusable) await this._cleanStoredCopy(VOX_SETTINGS_STORAGE_KEY)
 		await this._saveRemovedProvidersCleanup(cleanup)
@@ -589,7 +517,6 @@ class VoxSettingsService extends Disposable implements IVoxSettingsService {
 		const newGlobalSettings = this.state.globalSettings
 		const newOverridesOfModel = this.state.overridesOfModel
 		const newMCPUserStateOfName = this.state.mcpUserStateOfName
-		const newLastModelOfCliAgent = this.state.lastModelOfCliAgent
 
 		const newState = {
 			modelSelectionOfFeature: newModelSelectionOfFeature,
@@ -598,7 +525,6 @@ class VoxSettingsService extends Disposable implements IVoxSettingsService {
 			globalSettings: newGlobalSettings,
 			overridesOfModel: newOverridesOfModel,
 			mcpUserStateOfName: newMCPUserStateOfName,
-			lastModelOfCliAgent: newLastModelOfCliAgent,
 		}
 
 		this.state = _validatedModelState(newState)
@@ -638,20 +564,8 @@ class VoxSettingsService extends Disposable implements IVoxSettingsService {
 
 
 	setModelSelectionOfFeature: SetModelSelectionOfFeatureFn = async (featureName, newVal) => {
-		// una scelta fatta dopo l'avvio vale più del ripiego automatico: questa funzione non si ricontrolla più
-		if (this._cliFallbackToRecheck) this._cliFallbackToRecheck = this._cliFallbackToRecheck.filter(item => item.feature !== featureName)
-		let lastModelOfCliAgent = this.state.lastModelOfCliAgent
-		if (newVal && newVal.providerName === 'cliAgent') {
-			const { agent, subModel } = splitCliAgentModel(newVal.modelName)
-			lastModelOfCliAgent = {
-				...lastModelOfCliAgent,
-				[agent]: subModel,
-			}
-		}
-
 		const newState: VoxSettingsState = {
 			...this.state,
-			lastModelOfCliAgent,
 			modelSelectionOfFeature: {
 				...this.state.modelSelectionOfFeature,
 				[featureName]: newVal
@@ -728,9 +642,8 @@ class VoxSettingsService extends Disposable implements IVoxSettingsService {
 		const unchanged = newModels.length === models.length && newModels.every((m, i) => m.modelName === models[i].modelName && m.type === models[i].type && m.isHidden === models[i].isHidden && m.description === models[i].description)
 		// l'uso di un modello (chat o completamento) non sta nell'elenco: se cambia solo quello, i modelli scelti si
 		// ricontrollano lo stesso, altrimenti la chat terrebbe un modello diventato di completamento
-		if (unchanged && !modelInfoChanged) { if (providerName === 'voxLocal') this._preferLocalToCliFallback(); return }
+		if (unchanged && !modelInfoChanged) return
 		this.setSettingOfProvider(providerName, 'models', newModels)
-		if (providerName === 'voxLocal') this._preferLocalToCliFallback()
 	}
 	toggleModelHidden(providerName: ProviderName, modelName: string) {
 

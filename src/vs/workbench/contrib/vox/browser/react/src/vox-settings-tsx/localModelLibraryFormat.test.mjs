@@ -175,7 +175,7 @@ test('shownDetectionNotice: mentre la chat rilegge resta la riga di prima, senza
 test('featuresUsingLocalModel elenca solo le funzioni che usano quel modello locale', () => {
 	const selection = {
 		Chat: { providerName: 'voxLocal', modelName: 'qwen' },
-		'Ctrl+K': { providerName: 'cliAgent', modelName: 'qwen' },
+		'Ctrl+K': { providerName: 'ollama', modelName: 'qwen' }, // stesso nome, ma di un fornitore non locale (dati vecchi)
 		Autocomplete: { providerName: 'voxLocal', modelName: 'coder' },
 		Apply: { providerName: 'voxLocal', modelName: 'qwen' },
 		SCM: null,

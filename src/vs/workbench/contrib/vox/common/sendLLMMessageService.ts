@@ -14,7 +14,6 @@ import { generateUuid } from '../../../../base/common/uuid.js';
 import { Event } from '../../../../base/common/event.js';
 import { Disposable } from '../../../../base/common/lifecycle.js';
 import { IVoxSettingsService } from './voxSettingsService.js';
-import { IWorkspaceContextService } from '../../../../platform/workspace/common/workspace.js';
 import { IMCPService } from './mcpService.js';
 import { providerNames } from './voxSettingsTypes.js';
 
@@ -25,8 +24,6 @@ export interface ILLMMessageService {
 	readonly _serviceBrand: undefined;
 	sendLLMMessage: (params: ServiceSendLLMMessageParams) => string | null;
 	abort: (requestId: string) => void;
-	cliAgentList: () => Promise<string[]>;
-	cliAgentModels: (agent: string) => Promise<string[]>;
 	voxLocalList: (params: ServiceModelListParams<VoxLocalModelResponse>) => void;
 }
 
@@ -58,7 +55,6 @@ export class LLMMessageService extends Disposable implements ILLMMessageService 
 		@IVoxSettingsService private readonly voxSettingsService: IVoxSettingsService,
 		// @INotificationService private readonly notificationService: INotificationService,
 		@IMCPService private readonly mcpService: IMCPService,
-		@IWorkspaceContextService private readonly workspaceContextService: IWorkspaceContextService,
 	) {
 		super()
 
@@ -102,7 +98,7 @@ export class LLMMessageService extends Disposable implements ILLMMessageService 
 			return null
 		}
 
-		// solo IA locali e IA in CLI: il processo principale rifiuta comunque gli altri fornitori, ma così la richiesta non parte nemmeno
+		// solo IA locali: il processo principale rifiuta comunque gli altri fornitori, ma così la richiesta non parte nemmeno
 		if (!(providerNames as readonly string[]).includes(modelSelection.providerName)) {
 			onError({ message: t("Please choose a model in Vox's Settings."), fullError: null })
 			return null
@@ -132,7 +128,6 @@ export class LLMMessageService extends Disposable implements ILLMMessageService 
 			settingsOfProvider,
 			modelSelection,
 			mcpTools,
-			workspaceFolder: params.workspaceFolder ?? this.workspaceContextService.getWorkspace().folders.find(folder => folder.uri.scheme === 'file')?.uri.fsPath,
 		} satisfies MainSendLLMMessageParams).catch(error => {
 			// VOX: la chiamata non è arrivata al processo principale (canale chiuso, parametri non trasferibili): senza
 			// questo la richiesta restava in attesa per sempre, con i suoi ascoltatori
@@ -144,12 +139,6 @@ export class LLMMessageService extends Disposable implements ILLMMessageService 
 		return requestId
 	}
 
-	cliAgentList = (): Promise<string[]> => this.channel.call('cliAgentList', this.voxSettingsService.state.settingsOfProvider.cliAgent);
-
-	// Modelli che la CLI dichiara disponibili per l'account (per ora solo codex); elenco vuoto se non si sanno.
-	// Un errore del canale resta un errore: chi chiama conserva l'elenco che mostrava.
-	cliAgentModels = (agent: string): Promise<string[]> => this.channel.call<string[]>('cliAgentModels', { agent })
-		.then(models => Array.isArray(models) ? models.filter(model => typeof model === 'string') : []);
 
 	abort(requestId: string) {
 		this.llmMessageHooks.onAbort[requestId]?.() // calling the abort hook here is instant (doesn't go over a channel)

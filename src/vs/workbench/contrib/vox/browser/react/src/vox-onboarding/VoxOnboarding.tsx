@@ -6,9 +6,9 @@
 import { t } from '../../../../common/voxI18n.js';
 import { useEffect, useRef, useState } from 'react';
 import { useAccessor, useIsDark, useSettingsState } from '../util/services.js';
-import { Bot, Check, ChevronRight, Cpu, MessagesSquare, ShieldCheck, SquareTerminal } from 'lucide-react';
+import { Bot, Check, ChevronRight, MessagesSquare, ShieldCheck } from 'lucide-react';
 import { FeatureName, isFeatureNameDisabled } from '../../../../common/voxSettingsTypes.js';
-import { CliAgentDiscovery, SettingsForProvider, ModelDump } from '../vox-settings-tsx/Settings.js';
+import { SettingsForProvider, ModelDump } from '../vox-settings-tsx/Settings.js';
 import { ColorScheme } from '../../../../../../../platform/theme/common/theme.js';
 import ErrorBoundary from '../sidebar-tsx/ErrorBoundary.js';
 import { isLinux } from '../../../../../../../base/common/platform.js';
@@ -111,14 +111,6 @@ const FadeIn = ({ children, className, delayMs = 0, durationMs, ...props }: { ch
 //  New AddProvidersPage Component and helpers
 // =============================================
 
-const tabNames = ['CLI AI', 'Local AI'] as const;
-
-type TabName = typeof tabNames[number];
-
-const descriptionOfTab: Record<TabName, string> = {
-	'CLI AI': t("Use your installed CLIs. Detection checks commands, not login or model availability."),
-	'Local AI': t("Vox finds its local AI folder (ia-locali) automatically. The models found appear below."),
-};
 
 
 const featureNameMap: { display: string, featureName: FeatureName }[] = [
@@ -129,8 +121,7 @@ const featureNameMap: { display: string, featureName: FeatureName }[] = [
 	{ display: t("Source Control"), featureName: 'SCM' },
 ];
 
-const AddProvidersPage = ({ pageIndex, setPageIndex, detectedCli, onDetected, onFinish, isOnboardingComplete }: { pageIndex: number, setPageIndex: (index: number) => void, onFinish: () => void, isOnboardingComplete: boolean, detectedCli: string[], onDetected: (agents: string[]) => void }) => {
-	const [currentTab, setCurrentTab] = useState<TabName>('CLI AI');
+const AddProvidersPage = ({ pageIndex, setPageIndex, onFinish, isOnboardingComplete }: { pageIndex: number, setPageIndex: (index: number) => void, onFinish: () => void, isOnboardingComplete: boolean }) => {
 	const settingsState = useSettingsState();
 	const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
@@ -157,38 +148,8 @@ const AddProvidersPage = ({ pageIndex, setPageIndex, detectedCli, onDetected, on
 		<div className="md:w-64 w-full flex flex-col gap-6 pt-6 md:pt-10 md:h-full md:overflow-y-auto shrink-0">
 			<div>
 				<div className="@@vox-eyebrow mb-1.5">{t("Step {0} of {1}", 2, 2)}</div>
-				<div className="text-[22px] font-semibold tracking-tight text-vox-fg-1 leading-tight">{t("Choose your AI")}</div>
+				<div className="text-[22px] font-semibold tracking-tight text-vox-fg-1 leading-tight">{t("Set up the local AI")}</div>
 				<div className="text-[13px] text-vox-fg-3 mt-1.5 leading-snug">{t("You can change this at any time in Vox's Settings.")}</div>
-			</div>
-
-			{/* Tab Selector */}
-			{/* due pulsanti a scelta (aria-pressed): il riquadro a destra non è un pannello di schede, quindi niente ruoli tab */}
-			<div className="flex md:flex-col gap-2" role='group' aria-label={t("Choose your AI")}>
-				{tabNames.map(tab => {
-					const TabIcon = tab === 'CLI AI' ? SquareTerminal : Cpu
-					const isActive = currentTab === tab
-					return <button
-						type='button'
-						aria-pressed={isActive}
-						key={tab}
-						className={`flex items-start gap-3 py-3 px-3.5 rounded-vox-lg text-left border transition-colors duration-150 flex-1 md:flex-none ${isActive
-							? 'bg-vox-accent-softer border-vox-accent-border'
-							: 'bg-vox-surface border-vox-hairline hover:bg-vox-surface-hover hover:border-vox-hairline-strong'
-							}`}
-						onClick={() => {
-							setCurrentTab(tab);
-							setErrorMessage(null); // Reset error message when changing tabs
-						}}
-					>
-						<span aria-hidden='true' className={`flex-shrink-0 size-8 rounded-vox-md flex items-center justify-center ${isActive ? 'bg-vox-accent text-vox-accent-fg' : 'bg-vox-surface-hover text-vox-fg-3'}`}>
-							<TabIcon size={16} />
-						</span>
-						<span className='min-w-0'>
-							<span className={`block text-[13.5px] font-medium ${isActive ? 'text-vox-fg-1' : 'text-vox-fg-2'}`}>{t(tab)}</span>
-							<span className='hidden md:block text-[11.5px] text-vox-fg-3 leading-snug mt-0.5'>{tab === 'CLI AI' ? t("AI command-line tools installed on this PC") : t("Models running on this PC")}</span>
-						</span>
-					</button>
-				})}
 			</div>
 
 			{/* Feature Checklist */}
@@ -216,17 +177,12 @@ const AddProvidersPage = ({ pageIndex, setPageIndex, detectedCli, onDetected, on
 		{/* Right Column */}
 		{/* sotto md scorre tutta la pagina (le due colonne una sotto l'altra); da md scorre solo questa colonna */}
 		<div className="shrink-0 md:shrink md:flex-1 min-w-0 md:min-h-0 flex flex-col items-stretch justify-start md:pt-10 md:h-full md:overflow-y-auto">
-			<div className="w-full max-w-xl mb-6 @@vox-fade-up" key={currentTab}>
-				<div className="text-[18px] font-semibold text-vox-fg-1 w-full">{t(currentTab)}</div>
-				<div className="text-[13px] text-vox-fg-3 mt-1.5 w-full leading-snug">{descriptionOfTab[currentTab]}</div>
+			<div className="w-full max-w-xl mb-6 @@vox-fade-up">
+				<div className="text-[18px] font-semibold text-vox-fg-1 w-full">{t("Local AI")}</div>
+				<div className="text-[13px] text-vox-fg-3 mt-1.5 w-full leading-snug">{t("Vox finds its local AI folder (ia-locali) automatically. The models found appear below.")}</div>
 			</div>
 
-			{currentTab === 'CLI AI' && <div className="w-full max-w-xl mb-10">
-				<CliAgentDiscovery autoDetect onDetected={onDetected} />
-				<ModelDump filteredProviders={['cliAgent']} />
-			</div>}
-
-			{currentTab === 'Local AI' && <>
+			<>
 				<div className="w-full max-w-xl mb-6">
 					<SettingsForProvider providerName='voxLocal' showProviderTitle={false} showProviderSuggestions={true} />
 				</div>
@@ -234,7 +190,7 @@ const AddProvidersPage = ({ pageIndex, setPageIndex, detectedCli, onDetected, on
 					<div className="@@vox-eyebrow mb-2">{t("Models")}</div>
 					<ModelDump filteredProviders={['voxLocal']} />
 				</div>
-			</>}
+			</>
 
 
 
@@ -251,12 +207,12 @@ const AddProvidersPage = ({ pageIndex, setPageIndex, detectedCli, onDetected, on
 						onClick={() => {
 							const isDisabled = isFeatureNameDisabled('Chat', settingsState)
 
-							if (!isDisabled || settingsState.settingsOfProvider.cliAgent.models.some(m => !m.isHidden && detectedCli.includes(m.modelName))) {
+							if (!isDisabled) {
 								setErrorMessage(null);
 								onFinish();
 							} else {
 								// Show error message
-								setErrorMessage(t("Detect an installed CLI or set up the local AI before continuing."));
+								setErrorMessage(t("Set up the local AI before continuing."));
 							}
 						}}
 					>{t("Enter Vox")}</PrimaryActionButton>
@@ -390,18 +346,8 @@ const VoxOnboardingContent = () => {
 	const voxSettingsState = useSettingsState()
 
 	const [pageIndex, setPageIndex] = useState(0)
-	const [detectedCli, setDetectedCli] = useState<string[]>([])
 
 	const finishOnboarding = async () => {
-		const state = voxSettingsService.state
-		const firstCli = detectedCli.find(agent => state.settingsOfProvider.cliAgent.models.some(m => !m.isHidden && m.modelName === agent))
-		if (!state.modelSelectionOfFeature.Chat && firstCli) {
-			for (const feature of ['Chat', 'Ctrl+K', 'Apply', 'SCM'] as const) {
-				if (!voxSettingsService.state.modelSelectionOfFeature[feature]) {
-					await voxSettingsService.setModelSelectionOfFeature(feature, { providerName: 'cliAgent', modelName: firstCli })
-				}
-			}
-		}
 		await voxSettingsService.setGlobalSetting('isOnboardingComplete', true)
 	}
 
@@ -424,7 +370,7 @@ const VoxOnboardingContent = () => {
 
 					<div className='text-center'>
 						<div className="text-[34px] font-semibold tracking-tight text-vox-fg-1 leading-tight">{t("Welcome to Vox")}</div>
-						<div className="text-[14.5px] text-vox-fg-3 mt-3 max-w-[460px] mx-auto leading-relaxed">{t("The code editor that works with the AI on your PC: local models and the command-line tools you already use.")}</div>
+						<div className="text-[14.5px] text-vox-fg-3 mt-3 max-w-[460px] mx-auto leading-relaxed">{t("The code editor that works with the AI on your PC: local models that run on your computer.")}</div>
 					</div>
 
 					<div className='grid grid-cols-1 sm:grid-cols-3 gap-2.5 w-full max-w-[560px]'>
@@ -455,7 +401,7 @@ const VoxOnboardingContent = () => {
 
 		1: <OnboardingPageShell hasMaxWidth={false}
 			content={
-				<AddProvidersPage pageIndex={pageIndex} setPageIndex={setPageIndex} detectedCli={detectedCli} onDetected={setDetectedCli}
+				<AddProvidersPage pageIndex={pageIndex} setPageIndex={setPageIndex}
 					onFinish={finishOnboarding} isOnboardingComplete={voxSettingsState.globalSettings.isOnboardingComplete} />
 			}
 		/>,

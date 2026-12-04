@@ -68,7 +68,7 @@ export type RawToolCallObj = {
 	isDone: boolean;
 };
 
-// Token di una risposta. Li riportano solo le IA locali (llama-server); le IA in CLI non li comunicano.
+// Token di una risposta, come li riportano le IA locali (llama-server).
 export type LLMTokenStats = {
 	generated: number; // token generati finora in questa risposta (testo, ragionamento e chiamate agli strumenti)
 	tokensPerSecond: number | null; // velocità di generazione, `null` finché non si può calcolare
@@ -92,7 +92,7 @@ export type AbortRef = { current: (() => void) | null }
 // service types
 type SendLLMType = {
 	messagesType: 'chatMessages';
-	messages: LLMChatMessage[]; // the type of raw chat messages that we send to the local model or the CLI
+	messages: LLMChatMessage[]; // the type of raw chat messages that we send to the local model
 	separateSystemMessage: string | undefined;
 	chatMode: ChatMode | null;
 } | {
@@ -102,8 +102,6 @@ type SendLLMType = {
 	chatMode?: undefined;
 }
 export type ServiceSendLLMMessageParams = {
-	workspaceFolder?: string; // cartella di lavoro per le IA in CLI; se manca la ricava il servizio dal workspace aperto
-	cliAllowWrite?: boolean; // le IA in CLI possono modificare i file solo se true (permesso dato dall'utente); altrimenti sola lettura
 	onText: OnText;
 	onFinalMessage: OnFinalMessage;
 	onError: OnError;
@@ -115,8 +113,6 @@ export type ServiceSendLLMMessageParams = {
 
 // params to the true sendLLMMessage function
 export type SendLLMMessageParams = {
-	workspaceFolder?: string;
-	cliAllowWrite?: boolean;
 	onText: OnText;
 	onFinalMessage: OnFinalMessage;
 	onError: OnError;

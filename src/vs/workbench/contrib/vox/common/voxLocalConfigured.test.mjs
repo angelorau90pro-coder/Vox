@@ -12,25 +12,25 @@ const end = source.indexOf('const defaultState = () =>', start);
 assert.ok(start >= 0 && end > start, 'forma di voxSettingsService.ts cambiata: aggiornare i confini del test');
 const body = stripTypeScriptTypes(source.slice(start, end)).replace(/^export /gm, '');
 
-const providerNames = ['voxLocal', 'cliAgent'];
+const providerNames = ['voxLocal'];
 const featureNames = ['Chat', 'Autocomplete'];
-const defaultProviderSettings = { voxLocal: { folder: '' }, cliAgent: { codexCommand: '' } };
+const defaultProviderSettings = { voxLocal: { folder: '' } };
 // il modello di completamento delle IA locali, come lo indica il manifesto
 const completionModels = new Set(['qwen2.5-coder-7b']);
-const load = () => evaluate('providerNames', 'featureNames', 'defaultProviderSettings', 'defaultSettingsOfProvider', 'getModelCapabilities', 'isVoxLocalCompletionModel', 'modelSelectionsEqual', 'splitCliAgentModel',
-	body + '; return { isVoxLocalConfigured, _validatedModelState, withCliFallbackForRemovedSelections };')(
+const load = () => evaluate('providerNames', 'featureNames', 'defaultProviderSettings', 'defaultSettingsOfProvider', 'getModelCapabilities', 'isVoxLocalCompletionModel', 'modelSelectionsEqual',
+	body + '; return { isVoxLocalConfigured, _validatedModelState };')(
 	providerNames, featureNames, defaultProviderSettings, {},
 	(providerName, modelName) => ({ supportsFIM: providerName === 'voxLocal' && completionModels.has(modelName) }),
 	modelName => completionModels.has(modelName),
 	(a, b) => !!a && !!b && a.providerName === b.providerName && a.modelName === b.modelName,
-	modelName => ({ agent: modelName.split(':')[0], subModel: modelName.split(':')[1] ?? '' }),
 );
 
 const model = (modelName, isHidden = false) => ({ modelName, type: 'autodetected', isHidden });
-const state = ({ folder = '', models = [], flag = true, chat = null, autocomplete = null, cli = [model('codex')] } = {}) => ({
+const state = ({ folder = '', models = [], flag = true, chat = null, autocomplete = null, oldCli = false } = {}) => ({
 	settingsOfProvider: {
 		voxLocal: { folder, models, _didFillInProviderSettings: flag },
-		cliAgent: { codexCommand: '', models: cli, _didFillInProviderSettings: true },
+		// dati rimasti da una versione con le IA in CLI: non sono più un fornitore e non devono dare modelli
+		...(oldCli ? { cliAgent: { codexCommand: '', models: [model('codex')], _didFillInProviderSettings: true } } : {}),
 	},
 	modelSelectionOfFeature: { Chat: chat, Autocomplete: autocomplete },
 	globalSettings: { chatMode: 'normal' },
@@ -46,17 +46,14 @@ test('IA locali: cartella vuota e nessun modello rilevato = non configurate (sen
 	assert.equal(isVoxLocalConfigured({ folder: '', models: [model('qwen3.5-9b')] }), true);
 });
 
-test('IA locali assenti: il fornitore non risulta configurato, non dà modelli e la chat resta senza modello (mai una CLI da sola)', () => {
+test('IA locali assenti: il fornitore non risulta configurato, non dà modelli e la chat resta senza modello', () => {
 	const { _validatedModelState } = load();
 	// stato salvato dalla versione precedente, che considerava voxLocal sempre configurato
 	const result = _validatedModelState(state({ chat: { providerName: 'voxLocal', modelName: 'qwen3.5-9b' } }));
 	assert.equal(result.settingsOfProvider.voxLocal._didFillInProviderSettings, false);
 	assert.ok(!result._modelOptions.some(option => option.selection.providerName === 'voxLocal'));
-	// c'è una CLI visibile, ma chi aveva scelto un modello locale non viene spostato su un servizio esterno
-	assert.ok(result._modelOptions.some(option => option.selection.providerName === 'cliAgent'));
+	assert.deepEqual(result._modelOptions, []);
 	assert.equal(result.modelSelectionOfFeature.Chat, null);
-	// le IA in CLI non cambiano
-	assert.equal(result.settingsOfProvider.cliAgent._didFillInProviderSettings, true);
 });
 
 test('un modello locale sparito si sostituisce solo con un altro modello locale adatto alla funzione', () => {
@@ -70,45 +67,30 @@ test('un modello locale sparito si sostituisce solo con un altro modello locale 
 	// la chat salta il modello di completamento, che è il primo dell'elenco; il completamento prende solo quello
 	assert.deepEqual(result.modelSelectionOfFeature.Chat, { providerName: 'voxLocal', modelName: 'qwen3.5-9b' });
 	assert.deepEqual(result.modelSelectionOfFeature.Autocomplete, { providerName: 'voxLocal', modelName: 'qwen2.5-coder-7b' });
-	// con il solo modello di completamento la chat resta senza modello, non passa alla CLI
+	// con il solo modello di completamento la chat resta senza modello
 	const onlyCompletion = _validatedModelState(state({ models: [model('qwen2.5-coder-7b')], chat: { providerName: 'voxLocal', modelName: 'qwen3.5-9b' } }));
 	assert.equal(onlyCompletion.modelSelectionOfFeature.Chat, null);
-	// una CLI scelta dall'utente resta; un modello di completamento scelto per la chat non è valido
-	const cliChosen = _validatedModelState(state({ models, chat: { providerName: 'cliAgent', modelName: 'codex' } }));
-	assert.deepEqual(cliChosen.modelSelectionOfFeature.Chat, { providerName: 'cliAgent', modelName: 'codex' });
+	// un modello di completamento scelto per la chat non è valido
 	const completionInChat = _validatedModelState(state({ models, chat: { providerName: 'voxLocal', modelName: 'qwen2.5-coder-7b' } }));
 	assert.deepEqual(completionInChat.modelSelectionOfFeature.Chat, { providerName: 'voxLocal', modelName: 'qwen3.5-9b' });
-	// il completamento automatico non accetta né un modello da chat né una CLI
-	const wrongAutocomplete = _validatedModelState(state({ models: [model('qwen3.5-9b')], autocomplete: { providerName: 'cliAgent', modelName: 'codex' } }));
+	// il completamento automatico non accetta un modello da chat
+	const wrongAutocomplete = _validatedModelState(state({ models: [model('qwen3.5-9b')], autocomplete: { providerName: 'voxLocal', modelName: 'qwen3.5-9b' } }));
 	assert.equal(wrongAutocomplete.modelSelectionOfFeature.Autocomplete, null);
 });
 
-test('passaggio dai fornitori tolti: senza un modello locale la funzione passa alla prima CLI visibile, il completamento mai', () => {
-	const { _validatedModelState, withCliFallbackForRemovedSelections } = load();
-	const removed = [
-		{ featureName: 'Chat', providerName: 'anthropic', modelName: 'claude-opus-4-0' },
-		{ featureName: 'Autocomplete', providerName: 'mistral', modelName: 'codestral-latest' },
-	];
-	// la pulizia ha già messo a null i modelli dei fornitori tolti; la convalida non trova modelli locali
-	const noLocal = _validatedModelState(state({ cli: [model('nascosta', true), model('codex'), model('altra')] }));
-	const withCli = withCliFallbackForRemovedSelections(noLocal, removed);
-	assert.deepEqual(withCli.modelSelectionOfFeature.Chat, { providerName: 'cliAgent', modelName: 'codex' });
-	assert.equal(withCli.modelSelectionOfFeature.Autocomplete, null);
-	assert.equal(noLocal.modelSelectionOfFeature.Chat, null, 'lo stato di partenza non va modificato');
-
-	// se la convalida ha già trovato un modello locale, quello resta
-	const local = _validatedModelState(state({ models: [model('qwen3.5-9b'), model('qwen2.5-coder-7b')] }));
-	assert.deepEqual(local.modelSelectionOfFeature, { Chat: { providerName: 'voxLocal', modelName: 'qwen3.5-9b' }, Autocomplete: { providerName: 'voxLocal', modelName: 'qwen2.5-coder-7b' } });
-	assert.equal(withCliFallbackForRemovedSelections(local, removed), local);
-
-	// senza modelli locali né CLI visibili la funzione resta senza modello, senza errori
-	const nothing = _validatedModelState(state({ cli: [model('codex', true)] }));
-	assert.equal(withCliFallbackForRemovedSelections(nothing, removed).modelSelectionOfFeature.Chat, null);
-
-	// vale solo per le funzioni che avevano un fornitore tolto: le altre restano come sono, e un nome sconosciuto si ignora
-	const onlyAutocomplete = withCliFallbackForRemovedSelections(noLocal, [removed[1], { featureName: 'Inesistente', providerName: 'openAI', modelName: 'gpt-4o' }]);
-	assert.equal(onlyAutocomplete, noLocal);
-	assert.equal(withCliFallbackForRemovedSelections(noLocal, []), noLocal);
+test('dati rimasti dalle IA in CLI: non danno modelli e una loro scelta passa al modello locale, o a nessuno', () => {
+	const { _validatedModelState } = load();
+	const models = [model('qwen2.5-coder-7b'), model('qwen3.5-9b')];
+	// una scelta delle IA in CLI sfuggita alla pulizia (cleanRemovedProviders la azzera prima) non resta comunque
+	const withLocal = _validatedModelState(state({ models, oldCli: true, chat: { providerName: 'cliAgent', modelName: 'codex' }, autocomplete: { providerName: 'cliAgent', modelName: 'codex' } }));
+	assert.ok(withLocal._modelOptions.every(option => option.selection.providerName === 'voxLocal'));
+	assert.deepEqual(withLocal.modelSelectionOfFeature, { Chat: { providerName: 'voxLocal', modelName: 'qwen3.5-9b' }, Autocomplete: { providerName: 'voxLocal', modelName: 'qwen2.5-coder-7b' } });
+	// i dati salvati delle IA in CLI restano come sono: non si leggono più e non si cancellano
+	assert.deepEqual(withLocal.settingsOfProvider.cliAgent, { codexCommand: '', models: [model('codex')], _didFillInProviderSettings: true });
+	// senza IA locali la funzione resta senza modello, senza errori
+	const noLocal = _validatedModelState(state({ oldCli: true, chat: { providerName: 'cliAgent', modelName: 'codex' } }));
+	assert.deepEqual(noLocal._modelOptions, []);
+	assert.equal(noLocal.modelSelectionOfFeature.Chat, null);
 });
 
 test('IA locali presenti: configurate con i modelli rilevati o con la cartella salvata, e la scelta resta', () => {

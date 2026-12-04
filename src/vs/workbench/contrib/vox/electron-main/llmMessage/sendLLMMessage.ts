@@ -23,17 +23,15 @@ export const sendLLMMessage = async ({
 	chatMode,
 	separateSystemMessage,
 	mcpTools,
-	workspaceFolder,
-	cliAllowWrite,
 }: SendLLMMessageParams) => {
 
 
 	const { providerName, modelName } = modelSelection
 
-	// Solo IA locali e IA in CLI: un fornitore diverso (impostazioni di una versione precedente, un file importato, una
+	// Solo IA locali: un fornitore diverso (impostazioni di una versione precedente, un file importato, una
 	// chiamata sbagliata) si rifiuta qui, prima di leggere impostazioni o cercare un'implementazione.
 	if (!isAllowedProviderName(providerName)) {
-		onError_({ message: t("Vox only uses local AI and CLI AI: the provider \"{0}\" is no longer available. Choose another model.", String(providerName)), fullError: null, noRetry: true })
+		onError_({ message: t("Vox only uses local AI: the provider \"{0}\" is no longer available. Choose another model.", String(providerName)), fullError: null, noRetry: true })
 		return
 	}
 
@@ -75,7 +73,7 @@ export const sendLLMMessage = async ({
 	try {
 		const { sendFIM, sendChat } = sendLLMMessageToProviderImplementation[providerName]
 		if (messagesType === 'chatMessages') {
-			await sendChat({ messages: messages_, onText, onFinalMessage, onError, settingsOfProvider, modelSelectionOptions, overridesOfModel, modelName, _setAborter, providerName, separateSystemMessage, chatMode, mcpTools, workspaceFolder, cliAllowWrite })
+			await sendChat({ messages: messages_, onText, onFinalMessage, onError, settingsOfProvider, modelSelectionOptions, overridesOfModel, modelName, _setAborter, providerName, separateSystemMessage, chatMode, mcpTools })
 			return
 		}
 		if (messagesType === 'FIMMessage') {

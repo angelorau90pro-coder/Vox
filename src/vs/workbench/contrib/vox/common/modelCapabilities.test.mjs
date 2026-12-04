@@ -20,10 +20,10 @@ test('IA locali: la finestra di contesto viene dal manifesto e una scelta più g
 	assert.equal(getModelCapabilities('voxLocal', 'rotto', { voxLocal: { rotto: { contextWindow: 20000 } } }).contextWindow, 20000);
 });
 
-test('i fornitori sono solo due: le IA locali di Vox e le IA in CLI', () => {
+test('il fornitore è uno solo: le IA locali di Vox', () => {
 	const { defaultProviderSettings, defaultModelsOfProvider } = load();
-	assert.deepEqual(Object.keys(defaultProviderSettings), ['voxLocal', 'cliAgent']);
-	assert.deepEqual(Object.keys(defaultModelsOfProvider), ['voxLocal', 'cliAgent']);
+	assert.deepEqual(Object.keys(defaultProviderSettings), ['voxLocal']);
+	assert.deepEqual(Object.keys(defaultModelsOfProvider), ['voxLocal']);
 	// nessuna chiave API né indirizzo di un servizio fra le impostazioni rimaste
 	const settingNames = Object.values(defaultProviderSettings).flatMap(settings => Object.keys(settings));
 	assert.deepEqual(settingNames.filter(name => /key|endpoint|header|region|project/i.test(name)), []);
@@ -45,9 +45,6 @@ test('IA locali: il completamento automatico (FIM) vale solo per i modelli che i
 	assert.equal(getModelCapabilities('voxLocal', 'mai-rilevato', undefined).supportsFIM, false);
 	assert.equal(isVoxLocalCompletionModel('qwen2.5-coder-7b'), true);
 	assert.equal(isVoxLocalCompletionModel('qwen2.5-coder'), false);
-	// le IA in CLI non fanno mai il completamento automatico, nemmeno con lo stesso nome o con un override
-	assert.equal(getModelCapabilities('cliAgent', 'qwen2.5-coder-7b', undefined).supportsFIM, false);
-	assert.equal(getModelCapabilities('cliAgent', 'codex', { cliAgent: { codex: { supportsFIM: true } } }).supportsFIM, false);
 	// un nuovo elenco sostituisce anche i modelli di completamento
 	setVoxLocalContextWindows([{ name: 'qwen2.5-coder-7b', contextWindow: 8192, uso: 'chat' }]);
 	assert.equal(getModelCapabilities('voxLocal', 'qwen2.5-coder-7b', undefined).supportsFIM, false);

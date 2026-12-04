@@ -1,5 +1,5 @@
-// Vox usa solo le IA locali e le IA in CLI: controlli sulla struttura del codice, perché un percorso verso un
-// servizio di IA in cloud non torni per sbaglio (una libreria, un fornitore in più, un indirizzo non locale).
+// Vox usa solo le IA locali: controlli sulla struttura del codice, perché un percorso verso un servizio di IA
+// in cloud o verso una IA in CLI non torni per sbaglio (una libreria, un fornitore in più, un indirizzo non locale).
 import assert from 'node:assert/strict';
 import { readdir, readFile } from 'node:fs/promises';
 import { stripTypeScriptTypes } from 'node:module';
@@ -52,26 +52,47 @@ test('nessun sorgente di Vox importa una libreria di un servizio cloud; i pacche
 	assert.deepEqual([...(await read('electron-main/llmMessage/sendLLMMessage.impl.ts')).matchAll(/^import (.+) from 'undici'/gm)].map(match => match[1]), ['{ Agent }']);
 });
 
-test('i fornitori sono due in ogni elenco: impostazioni, implementazioni, guardia e comandi del canale', async () => {
+test('il fornitore è uno solo in ogni elenco: impostazioni, implementazioni, guardia e comandi del canale', async () => {
 	const impl = await read('electron-main/llmMessage/sendLLMMessage.impl.ts');
 	const map = impl.slice(impl.indexOf('export const sendLLMMessageToProviderImplementation = {'), impl.indexOf('} satisfies CallFnOfProvider'));
 	assert.ok(map.length > 0, 'forma di sendLLMMessageToProviderImplementation cambiata: aggiornare il test');
-	assert.deepEqual([...map.matchAll(/^\t(\w+): \{/gm)].map(match => match[1]), ['voxLocal', 'cliAgent']);
-	// il completamento automatico esiste solo per le IA locali
+	assert.deepEqual([...map.matchAll(/^\t(\w+): \{/gm)].map(match => match[1]), ['voxLocal']);
 	assert.match(map, /voxLocal: \{ sendChat: sendVoxLocalChat, sendFIM: sendVoxLocalFIM, list: voxLocalList \}/);
-	assert.match(map, /cliAgent: \{ sendChat: sendCliChat, sendFIM: null, list: null \}/);
 
 	const capabilities = await read('common/modelCapabilities.ts');
 	const settings = capabilities.slice(capabilities.indexOf('export const defaultProviderSettings = {'), capabilities.indexOf('} as const', capabilities.indexOf('export const defaultProviderSettings = {')));
-	assert.deepEqual([...settings.matchAll(/^\t([A-Za-z]+): \{/gm)].map(match => match[1]), ['voxLocal', 'cliAgent']);
+	assert.deepEqual([...settings.matchAll(/^\t([A-Za-z]+): \{/gm)].map(match => match[1]), ['voxLocal']);
 	assert.equal(/apiKey|endpoint|headersJSON/.test(settings), false, 'nessuna chiave API né indirizzo fra le impostazioni dei fornitori');
 
 	const guard = await read('electron-main/llmMessage/providerGuard.ts');
-	assert.match(guard, /allowedProviderNames = \['voxLocal', 'cliAgent'\] as const/);
+	assert.match(guard, /allowedProviderNames = \['voxLocal'\] as const/);
 
 	const channel = await read('electron-main/sendLLMMessageChannel.ts');
-	assert.deepEqual([...channel.matchAll(/command === '(\w+)'/g)].map(match => match[1]), ['cliAgentList', 'cliAgentModels', 'sendLLMMessage', 'abort', 'voxLocalList']);
+	assert.deepEqual([...channel.matchAll(/command === '(\w+)'/g)].map(match => match[1]), ['sendLLMMessage', 'abort', 'voxLocalList']);
 	assert.deepEqual([...channel.matchAll(/event === '(\w+)'/g)].map(match => match[1]).sort(), ['onError_list_voxLocal', 'onError_sendLLMMessage', 'onFinalMessage_sendLLMMessage', 'onSuccess_list_voxLocal', 'onText_sendLLMMessage']);
+});
+
+test('le IA in CLI non ci sono più: nessun sorgente le avvia e il loro nome resta solo dove si ripuliscono le impostazioni salvate', async () => {
+	const files = await sourceFiles();
+	assert.equal(files.some(file => /cliAgent/i.test(file)), false, 'un file delle IA in CLI è tornato');
+	const naming = [], spawning = [];
+	for (const file of files) {
+		const source = await read(file);
+		if (/cliAgent/i.test(source)) naming.push(file);
+		if (/child_process/.test(source)) spawning.push(file);
+	}
+	// l'elenco dei fornitori tolti, il titolo nell'avviso e la cancellazione di lastModelOfCliAgent dalle impostazioni lette
+	assert.deepEqual(naming.sort(), ['common/removedProviders.ts', 'common/removedProvidersNotice.ts', 'common/voxSettingsService.ts']);
+	const inService = [...(await read('common/voxSettingsService.ts')).matchAll(/^.*cliAgent.*$/gim)].map(match => match[0].trim());
+	assert.equal(inService.length, 2);
+	for (const line of inService) assert.match(line, /^delete \(\w+ as \{ lastModelOfCliAgent\?: unknown \}\)\.lastModelOfCliAgent\b/);
+	// i soli processi avviati dal codice di Vox: llama-server per i modelli locali e git per i messaggi di commit
+	// (i server MCP scelti dall'utente li avvia la libreria MCP)
+	assert.deepEqual(spawning.sort(), ['electron-main/llmMessage/localModels.ts', 'electron-main/voxSCMMainService.ts']);
+	// il canale delle richieste non ha più le parti che servivano alle CLI
+	for (const file of ['common/sendLLMMessageTypes.ts', 'common/sendLLMMessageService.ts', 'electron-main/llmMessage/sendLLMMessage.ts', 'electron-main/llmMessage/sendLLMMessage.impl.ts']) {
+		assert.equal(/cliAllowWrite|workspaceFolder/.test(await read(file)), false, file);
+	}
 });
 
 test('sendLLMMessage controlla il fornitore prima di ogni altra cosa', async () => {

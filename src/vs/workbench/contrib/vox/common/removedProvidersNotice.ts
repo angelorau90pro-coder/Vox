@@ -4,7 +4,7 @@ import { RemovedModelSelection, RemovedProvidersCleanup, titleOfRemovedProvider 
 // un modello scelto, come in `ModelSelection` (qui basta la forma: questo file non dipende dai tipi delle impostazioni)
 type NoticeSelection = { providerName: string, modelName: string }
 
-// Cosa è cambiato al primo avvio dopo l'eliminazione dei fornitori in cloud e dei server locali di terzi.
+// Cosa è cambiato al primo avvio dopo l'eliminazione dei fornitori in cloud, dei server locali di terzi e delle IA in CLI.
 export type RemovedProvidersNotice = {
 	// fornitori tolti di cui sono state cancellate le chiavi API (o altre credenziali) salvate
 	providersWithRemovedSecrets: string[],
@@ -70,10 +70,12 @@ export type RemovedProvidersNoticeNames = {
  * e hanno lo stesso sostituto stanno nella stessa frase.
  */
 export const textOfRemovedProvidersNotice = (notice: RemovedProvidersNotice, names: RemovedProvidersNoticeNames): string => {
-	const parts: string[] = [t("Vox now uses only the local AI and the CLI AI installed on this PC: the other providers were removed.")]
+	const parts: string[] = [t("Vox now uses only the local AI on this PC: the other providers and the CLI AI were removed.")]
+	// le IA in CLI non avevano un titolo proprio: nell'avviso prendono il nome con cui comparivano nell'interfaccia
+	const titleOf = (providerName: string) => providerName === 'cliAgent' ? t("CLI AI") : titleOfRemovedProvider(providerName)
 
 	if (notice.providersWithRemovedSecrets.length > 0) {
-		parts.push(t("The saved API keys and other credentials of these providers were deleted from the settings: {0}.", notice.providersWithRemovedSecrets.map(titleOfRemovedProvider).join(', ')))
+		parts.push(t("The saved API keys and other credentials of these providers were deleted from the settings: {0}.", notice.providersWithRemovedSecrets.map(titleOf).join(', ')))
 	}
 
 	const groups = new Map<string, { features: string[], modelName: string, providerName: string, replacement: RemovedProvidersNotice['replacedSelections'][number]['replacement'] }>()
@@ -84,7 +86,7 @@ export const textOfRemovedProvidersNotice = (notice: RemovedProvidersNotice, nam
 		groups.set(key, group)
 	}
 	for (const { features, modelName, providerName, replacement } of groups.values()) {
-		const oldModel = modelName ? `${modelName} (${titleOfRemovedProvider(providerName)})` : titleOfRemovedProvider(providerName)
+		const oldModel = modelName ? `${modelName} (${titleOf(providerName)})` : titleOf(providerName)
 		parts.push(replacement
 			? t("{0}: {1} was replaced with {2} ({3}).", features.join(', '), oldModel, replacement.modelName, names.providerTitle(replacement.providerName))
 			: t("{0}: {1} is no longer available and there is no model to replace it. Choose one in Vox's Settings.", features.join(', '), oldModel))

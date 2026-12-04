@@ -819,7 +819,7 @@ class EditCodeService extends Disposable implements IEditCodeService {
 
 	// VOX: il ripristino di un checkpoint («Torna al checkpoint») arriva fino al disco, come le modifiche dell'agente, che si
 	// salvano: un file non aperto (per esempio dopo un riavvio) si apre, altrimenti il ripristino lo salterebbe in silenzio,
-	// e dopo la scrittura si salva, altrimenti il terminale e le IA in CLI leggerebbero ancora il contenuto dell'agente. I
+	// e dopo la scrittura si salva, altrimenti il terminale leggerebbe ancora il contenuto dell'agente. I
 	// ripristini dello stesso file vanno in fila: con due salti di seguito vince l'ultimo, anche se il primo apre il file
 	private readonly _restoreQueueOfURI = new Map<string, Promise<void>>()
 	public restoreVoxFileSnapshot(uri: URI, snapshot: VoxFileSnapshot): Promise<void> {

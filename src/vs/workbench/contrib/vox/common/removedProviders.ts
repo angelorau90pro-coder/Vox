@@ -1,9 +1,11 @@
-// Vox usa solo le IA locali (`voxLocal`) e le IA in CLI installate (`cliAgent`).
+// Vox usa solo le IA locali (`voxLocal`).
 // Questi sono i fornitori delle versioni precedenti che non esistono più: i nomi servono soltanto per ripulire
 // le impostazioni già salvate (chiavi API e modelli scelti), non per inviare richieste.
+// `cliAgent` erano le IA in CLI installate (codex, agy, devin, copilot, opencode, kimi, altra): non aveva chiavi,
+// solo i percorsi dei comandi e il tempo massimo, che restano nei dati salvati senza essere più letti.
 export const removedProviderNames = [
 	'anthropic', 'openAI', 'deepseek', 'ollama', 'vLLM', 'openRouter', 'openAICompatible', 'gemini', 'groq',
-	'xAI', 'mistral', 'lmStudio', 'liteLLM', 'googleVertex', 'microsoftAzure', 'awsBedrock',
+	'xAI', 'mistral', 'lmStudio', 'liteLLM', 'googleVertex', 'microsoftAzure', 'awsBedrock', 'cliAgent',
 ] as const
 
 // Titoli con cui i fornitori tolti comparivano nell'interfaccia: servono solo per l'avviso al primo avvio.

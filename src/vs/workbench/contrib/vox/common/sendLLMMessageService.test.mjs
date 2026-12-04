@@ -24,7 +24,7 @@ const LLMMessageService = new Function('Disposable', 't', 'generateUuid', 'provi
 	class { _register(x) { return x; } },
 	s => s,
 	(() => { let n = 0; return () => `req-${++n}`; })(),
-	['voxLocal', 'cliAgent'],
+	['voxLocal'],
 );
 
 const makeService = ({ callResult = () => Promise.resolve() } = {}) => {
@@ -36,13 +36,12 @@ const makeService = ({ callResult = () => Promise.resolve() } = {}) => {
 	};
 	const svc = new LLMMessageService(
 		{ getChannel: () => channel },
-		{ state: { settingsOfProvider: { cliAgent: {} } } },
+		{ state: { settingsOfProvider: { voxLocal: {} } } },
 		{ getMCPTools: () => undefined },
-		{ getWorkspace: () => ({ folders: [] }) },
 	);
 	return { svc, listeners, calls };
 };
-const params = hooks => ({ messagesType: 'chatMessages', messages: [{ role: 'user', content: 'ciao' }], modelSelection: { providerName: 'cliAgent', modelName: 'codex' }, onText() { }, onFinalMessage() { }, onError() { }, onAbort() { }, ...hooks });
+const params = hooks => ({ messagesType: 'chatMessages', messages: [{ role: 'user', content: 'ciao' }], modelSelection: { providerName: 'voxLocal', modelName: 'qwen' }, onText() { }, onFinalMessage() { }, onError() { }, onAbort() { }, ...hooks });
 const hookCount = svc => Object.values(svc.llmMessageHooks).reduce((n, hooks) => n + Object.keys(hooks).length, 0);
 
 test('risposta finale, errore e interruzione tolgono tutti gli ascoltatori della richiesta (anche onAbort)', async () => {

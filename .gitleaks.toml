@@ -10,7 +10,7 @@ title = "Vox"
 useDefault = true
 
 # Falsi positivi noti:
-# - token finti usati come fixture nei test (voxI18n.test.mjs, cliAgents.fixture.mjs, uri.test.ts);
+# - token finti usati come fixture nei test (uri.test.ts; `ghp_...` stava nei test delle IA in CLI, tolti: resta nella storia del repository);
 # - chiave di telemetria pubblica (aiKey) di Microsoft nei package.json delle estensioni integrate di VS Code.
 [[allowlists]]
 description = "Valori finti o pubblici noti"

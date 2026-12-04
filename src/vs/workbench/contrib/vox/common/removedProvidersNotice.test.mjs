@@ -12,7 +12,7 @@ const { removedProvidersNoticeOf, parseRemovedProvidersNotice, textOfRemovedProv
 const english = new Function('t', body + exports)(loadI18n('en').t);
 
 const noCleanup = { changed: false, providersWithRemovedSecrets: [], removedSelections: [] };
-const names = { featureTitle: name => ({ Chat: 'Chat', 'Ctrl+K': 'Modifica rapida', Apply: 'Applica', Autocomplete: 'Completamento automatico', SCM: 'Messaggi di commit' })[name] ?? name, providerTitle: name => ({ voxLocal: 'IA locali', cliAgent: 'IA in CLI' })[name] ?? name };
+const names = { featureTitle: name => ({ Chat: 'Chat', 'Ctrl+K': 'Modifica rapida', Apply: 'Applica', Autocomplete: 'Completamento automatico', SCM: 'Messaggi di commit' })[name] ?? name, providerTitle: name => ({ voxLocal: 'IA locali' })[name] ?? name };
 const removed = (featureName, providerName, modelName) => ({ featureName, providerName, modelName });
 const local = modelName => ({ providerName: 'voxLocal', modelName });
 
@@ -46,12 +46,12 @@ test('un avviso non ancora mostrato si unisce a quello nuovo: restano le sue voc
 	// un'importazione successiva porta altre voci
 	const merged = removedProvidersNoticeOf({
 		cleanup: { changed: true, providersWithRemovedSecrets: ['mistral', 'anthropic'], removedSelections: [removed('Chat', 'mistral', 'codestral-latest')] },
-		selectionNow: () => ({ providerName: 'cliAgent', modelName: 'codex' }), pending,
+		selectionNow: () => local('gpt-oss-20b'), pending,
 	});
 	assert.deepEqual(merged.providersWithRemovedSecrets, ['anthropic', 'mistral']);
 	assert.deepEqual(merged.replacedSelections, [
 		{ ...removed('SCM', 'openAI', 'gpt-4o'), replacement: local('qwen3.5-9b') },
-		{ ...removed('Chat', 'mistral', 'codestral-latest'), replacement: { providerName: 'cliAgent', modelName: 'codex' } },
+		{ ...removed('Chat', 'mistral', 'codestral-latest'), replacement: local('gpt-oss-20b') },
 	]);
 });
 
@@ -62,11 +62,11 @@ test('prima di mostrarlo, ogni funzione compare con il modello che ha adesso; le
 			{ ...removed('Chat', 'anthropic', 'claude-opus-4-0'), replacement: local('qwen3.5-9b') },
 			{ ...removed('Autocomplete', 'mistral', 'codestral-latest'), replacement: null },
 			{ ...removed('SCM', 'openAI', 'gpt-4o'), replacement: null },
-			{ ...removed('Apply', 'openAI', 'gpt-4o'), replacement: { providerName: 'cliAgent', modelName: 'codex' } },
+			{ ...removed('Apply', 'openAI', 'gpt-4o'), replacement: local('qwen3.5-9b') },
 		],
 	};
 	const copy = structuredClone(notice);
-	// la chat è passata a un altro modello (per esempio da una CLI al modello locale appena rilevato), Applica è rimasta senza
+	// la chat è passata a un altro modello (per esempio al modello locale appena rilevato), Applica è rimasta senza
 	const now = { Chat: local('gpt-oss-20b'), Autocomplete: { ...local('qwen2.5-coder-7b'), altro: 'non va nell\'avviso' }, SCM: null, Apply: null };
 	assert.deepEqual(withCurrentReplacements(notice, featureName => now[featureName]), {
 		providersWithRemovedSecrets: ['mistral'],
@@ -107,29 +107,30 @@ test('il testo in italiano: chiavi cancellate, funzioni con lo stesso cambio nel
 			{ ...removed('Chat', 'anthropic', 'claude-opus-4-0'), replacement: local('qwen3.5-9b') },
 			{ ...removed('Autocomplete', 'mistral', 'codestral-latest'), replacement: null },
 			{ ...removed('Ctrl+K', 'anthropic', 'claude-opus-4-0'), replacement: local('qwen3.5-9b') },
-			{ ...removed('Apply', 'anthropic', 'claude-opus-4-0'), replacement: { providerName: 'cliAgent', modelName: 'codex' } },
+			{ ...removed('Apply', 'cliAgent', 'codex'), replacement: local('gpt-oss-20b') },
 			{ ...removed('SCM', 'lmStudio', ''), replacement: null },
 		],
 	}, names);
 	assert.equal(text, [
-		'Vox ora usa solo le IA locali e le IA in CLI installate su questo PC: gli altri fornitori sono stati tolti.',
+		'Vox ora usa solo le IA locali di questo PC: gli altri fornitori e le IA in CLI sono stati tolti.',
 		'Le chiavi API e le altre credenziali salvate di questi fornitori sono state cancellate dalle impostazioni: Anthropic, Grok (xAI), sconosciuto.',
 		'Chat, Modifica rapida: claude-opus-4-0 (Anthropic) è stato sostituito con qwen3.5-9b (IA locali).',
 		'Completamento automatico: codestral-latest (Mistral) non è più disponibile e non c\'è un modello con cui sostituirlo. Scegline uno nelle Impostazioni di Vox.',
-		'Applica: claude-opus-4-0 (Anthropic) è stato sostituito con codex (IA in CLI).',
+		'Applica: codex (IA in CLI) è stato sostituito con gpt-oss-20b (IA locali).',
 		'Messaggi di commit: LM Studio non è più disponibile e non c\'è un modello con cui sostituirlo. Scegline uno nelle Impostazioni di Vox.',
 	].join(' '));
 	// solo le chiavi: una frase in più e basta
 	assert.equal(textOfRemovedProvidersNotice({ providersWithRemovedSecrets: ['openAI'], replacedSelections: [] }, names),
-		'Vox ora usa solo le IA locali e le IA in CLI installate su questo PC: gli altri fornitori sono stati tolti. Le chiavi API e le altre credenziali salvate di questi fornitori sono state cancellate dalle impostazioni: OpenAI.');
+		'Vox ora usa solo le IA locali di questo PC: gli altri fornitori e le IA in CLI sono stati tolti. Le chiavi API e le altre credenziali salvate di questi fornitori sono state cancellate dalle impostazioni: OpenAI.');
 });
 
 test('il testo in inglese ha le stesse parti e nessun segnaposto rimasto', () => {
-	const notice = { providersWithRemovedSecrets: ['anthropic'], replacedSelections: [{ ...removed('Chat', 'anthropic', 'claude-opus-4-0'), replacement: local('qwen3.5-9b') }, { ...removed('Apply', 'gemini', 'gemini-2.5-pro'), replacement: null }] };
+	const notice = { providersWithRemovedSecrets: ['anthropic'], replacedSelections: [{ ...removed('Chat', 'anthropic', 'claude-opus-4-0'), replacement: local('qwen3.5-9b') }, { ...removed('Apply', 'gemini', 'gemini-2.5-pro'), replacement: null }, { ...removed('SCM', 'cliAgent', 'codex/gpt-5'), replacement: null }] };
 	const text = english.textOfRemovedProvidersNotice(notice, { featureTitle: name => name, providerTitle: () => 'Local AI' });
-	assert.equal(text, 'Vox now uses only the local AI and the CLI AI installed on this PC: the other providers were removed.'
+	assert.equal(text, 'Vox now uses only the local AI on this PC: the other providers and the CLI AI were removed.'
 		+ ' The saved API keys and other credentials of these providers were deleted from the settings: Anthropic.'
 		+ ' Chat: claude-opus-4-0 (Anthropic) was replaced with qwen3.5-9b (Local AI).'
-		+ ' Apply: gemini-2.5-pro (Gemini) is no longer available and there is no model to replace it. Choose one in Vox\'s Settings.');
+		+ ' Apply: gemini-2.5-pro (Gemini) is no longer available and there is no model to replace it. Choose one in Vox\'s Settings.'
+		+ ' SCM: codex/gpt-5 (CLI AI) is no longer available and there is no model to replace it. Choose one in Vox\'s Settings.');
 	for (const output of [text, textOfRemovedProvidersNotice(notice, names)]) assert.equal(/\{\d\}/.test(output), false);
 });

@@ -17,11 +17,14 @@ const settingsEnd = capabilities.indexOf('} as const', settingsStart);
 assert.ok(settingsStart !== -1 && settingsEnd > settingsStart, 'forma di defaultProviderSettings cambiata: aggiornare il test');
 const currentProviderNames = [...capabilities.slice(settingsStart, settingsEnd).matchAll(/^\t([A-Za-z]+): \{/gm)].map(match => match[1]);
 
-test('i fornitori rimasti sono solo le IA locali di Vox e le IA in CLI', () => {
-	assert.deepEqual(currentProviderNames, ['voxLocal', 'cliAgent']);
+test('il fornitore rimasto è uno solo: le IA locali di Vox', () => {
+	assert.deepEqual(currentProviderNames, ['voxLocal']);
 	for (const name of currentProviderNames) assert.equal(isRemovedProviderName(name), false);
-	assert.equal(removedProviderNames.length, 16);
-	assert.equal(new Set(removedProviderNames).size, 16);
+	assert.equal(removedProviderNames.length, 17);
+	assert.equal(new Set(removedProviderNames).size, 17);
+	// le IA in CLI sono state tolte dopo gli altri fornitori: i dati salvati le nominano ancora
+	assert.equal(isRemovedProviderName('cliAgent'), true);
+	assert.equal(titleOfRemovedProvider('cliAgent'), 'cliAgent');
 });
 
 test('isRemovedProviderName e titleOfRemovedProvider non si fidano del valore ricevuto', () => {
@@ -125,11 +128,12 @@ test('cleanRemovedProviders cancella chiavi, intestazioni e indirizzi con creden
 	assert.deepEqual(s.openAICompatible.models, [{ modelName: 'mio', type: 'custom', isHidden: false }]);
 });
 
-test('cleanRemovedProviders non tocca i fornitori rimasti né le altre impostazioni', () => {
+test('cleanRemovedProviders non tocca il fornitore rimasto né le altre impostazioni', () => {
 	const state = oldState();
 	const before = oldState();
 	cleanRemovedProviders(state);
 	assert.deepEqual(state.settingsOfProvider.voxLocal, before.settingsOfProvider.voxLocal);
+	// le IA in CLI non avevano chiavi né indirizzi: i loro dati salvati restano come sono, senza essere più letti
 	assert.deepEqual(state.settingsOfProvider.cliAgent, before.settingsOfProvider.cliAgent);
 	assert.deepEqual(state.optionsOfModelSelection, before.optionsOfModelSelection);
 	assert.deepEqual(state.overridesOfModel, before.overridesOfModel);
@@ -144,12 +148,13 @@ test('cleanRemovedProviders azzera solo i modelli scelti dei fornitori tolti e l
 	assert.deepEqual(cleanup.removedSelections, [
 		{ featureName: 'Chat', providerName: 'anthropic', modelName: 'claude-opus-4-0' },
 		{ featureName: 'Autocomplete', providerName: 'ollama', modelName: 'qwen2.5-coder:3b' },
+		{ featureName: 'Apply', providerName: 'cliAgent', modelName: 'codex' },
 	]);
 	assert.deepEqual(state.modelSelectionOfFeature, {
 		Chat: null,
 		'Ctrl+K': { providerName: 'voxLocal', modelName: 'qwen' },
 		Autocomplete: null,
-		Apply: { providerName: 'cliAgent', modelName: 'codex' },
+		Apply: null,
 		SCM: null,
 	});
 });
@@ -165,8 +170,9 @@ test('cleanRemovedProviders è idempotente: la seconda volta non cambia niente',
 
 test('cleanRemovedProviders: uno stato nuovo o senza fornitori tolti non cambia', () => {
 	const state = {
+		// i dati delle IA in CLI senza un modello scelto non sono un cambiamento: non c'è niente da cancellare
 		settingsOfProvider: { voxLocal: { folder: '', models: [] }, cliAgent: { timeoutSeconds: '600', models: [] } },
-		modelSelectionOfFeature: { Chat: null, 'Ctrl+K': null, Autocomplete: null, Apply: null, SCM: null },
+		modelSelectionOfFeature: { Chat: { providerName: 'voxLocal', modelName: 'qwen' }, 'Ctrl+K': null, Autocomplete: null, Apply: null, SCM: null },
 	};
 	const before = JSON.parse(JSON.stringify(state));
 	assert.deepEqual(cleanRemovedProviders(state), { changed: false, providersWithRemovedSecrets: [], removedSelections: [] });

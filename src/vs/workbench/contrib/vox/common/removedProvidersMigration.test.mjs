@@ -1,4 +1,4 @@
-// Passaggio alle sole IA locali e IA in CLI con le impostazioni di una versione precedente: il servizio delle
+// Passaggio alle sole IA locali con le impostazioni di una versione precedente: il servizio delle
 // impostazioni vero (moduli comuni interi e metodi della classe), con salvataggio e cifratura finti in memoria.
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
@@ -23,7 +23,6 @@ const serviceClass = `class Service {
 		this._resolver = () => { }; this._onDidChangeState = { fire: () => { this.changes++ } }
 		this.notices = 0; this._onDidStoreRemovedProvidersNotice = { fire: () => { this.notices++ } }
 		this.syncs = []; this._onUpdate_syncApplyToChat = () => { this.syncs.push('Apply') }; this._onUpdate_syncSCMToChat = () => { this.syncs.push('SCM') }
-		this._cliFallbackToRecheck = null
 	}
 ${between(settings, '\tdangerousSetState = async', '\n\tprivate _onUpdate_syncApplyToChat()')}
 ${between(settings, '\tsetModelSelectionOfFeature: SetModelSelectionOfFeatureFn =', '\n\tsetOptionsOfModelSelection =')}
@@ -66,15 +65,16 @@ const quietly = async fn => {
 	console.error = (...args) => errors.push(args);
 	try { return { result: await fn(), errors }; } finally { console.error = consoleError; }
 };
-const names = { featureTitle: name => `«${name}»`, providerTitle: name => ({ voxLocal: 'IA locali', cliAgent: 'IA in CLI' })[name] ?? name };
+const names = { featureTitle: name => `«${name}»`, providerTitle: name => ({ voxLocal: 'IA locali' })[name] ?? name };
 const model = (modelName, type = 'autodetected', isHidden = false) => ({ modelName, type, isHidden });
 const SECRETS = ['sk-ant-segreta', 'sk-openai-segreta', 'Bearer segreta', 'utente:parola', 'AIza-segreta'];
 
-// Impostazioni come le salvava la versione con i fornitori in cloud: chiavi, modelli scelti, opzioni e modifiche.
+// Impostazioni come le salvava la versione con i fornitori in cloud e le IA in CLI: chiavi, modelli scelti, opzioni e modifiche.
 const oldSettings = ({ local = [], cli = [model('codex'), model('altra')], folder = '' } = {}) => {
 	const state = api.defaultState();
 	state.settingsOfProvider.voxLocal = { ...state.settingsOfProvider.voxLocal, folder, models: local };
-	state.settingsOfProvider.cliAgent = { ...state.settingsOfProvider.cliAgent, models: cli };
+	// le IA in CLI non avevano chiavi: solo i comandi, il tempo massimo e l'elenco delle CLI trovate
+	state.settingsOfProvider.cliAgent = { codexCommand: '', timeoutSeconds: '600', models: cli, _didFillInProviderSettings: true };
 	Object.assign(state.settingsOfProvider, {
 		anthropic: { apiKey: SECRETS[0], models: [model('claude-opus-4-0', 'default'), model('mio-claude', 'custom')], _didFillInProviderSettings: true },
 		openAI: { apiKey: SECRETS[1], models: [model('gpt-4o', 'default')], _didFillInProviderSettings: true },
@@ -101,11 +101,12 @@ const oldSettings = ({ local = [], cli = [model('codex'), model('altra')], folde
 };
 const withoutSecrets = text => SECRETS.every(secret => !text.includes(secret));
 
-test('la prova usa il codice vero: solo due fornitori e nessuna chiave fra le impostazioni predefinite', () => {
+test('la prova usa il codice vero: un solo fornitore e nessuna chiave fra le impostazioni predefinite', () => {
 	const state = api.defaultState();
-	assert.deepEqual(Object.keys(state.settingsOfProvider), ['voxLocal', 'cliAgent']);
+	assert.deepEqual(Object.keys(state.settingsOfProvider), ['voxLocal']);
 	assert.equal(JSON.stringify(state).includes('apiKey'), false);
-	assert.equal(api.removedProviderNames.length, 16);
+	assert.equal('lastModelOfCliAgent' in state, false);
+	assert.equal(api.removedProviderNames.length, 17);
 });
 
 test('primo avvio con impostazioni vecchie e modelli locali: chiavi via dal disco, il resto resta, i modelli passano a quelli locali', async () => {
@@ -116,14 +117,14 @@ test('primo avvio con impostazioni vecchie e modelli locali: chiavi via dal disc
 	});
 	const service = await start(storage);
 
-	// modelli scelti: i fornitori tolti passano a un modello locale adatto; la CLI scelta dall'utente resta
+	// modelli scelti: i fornitori tolti, IA in CLI comprese, passano a un modello locale adatto
 	const local = modelName => ({ providerName: 'voxLocal', modelName });
 	assert.deepEqual(service.state.modelSelectionOfFeature, {
 		Chat: local('qwen3.5-9b'), 'Ctrl+K': local('qwen3.5-9b'), Autocomplete: local('qwen2.5-coder-7b'), Apply: local('qwen3.5-9b'),
-		SCM: { providerName: 'cliAgent', modelName: 'altra' },
+		SCM: local('qwen3.5-9b'),
 	});
-	// nel menu restano solo i due motori
-	assert.deepEqual([...new Set(service.state._modelOptions.map(option => option.selection.providerName))], ['voxLocal', 'cliAgent']);
+	// nel menu restano solo le IA locali
+	assert.deepEqual([...new Set(service.state._modelOptions.map(option => option.selection.providerName))], ['voxLocal']);
 
 	// sul disco, sotto la chiave attuale: nessun segreto, e tutto il resto com'era
 	const saved = decrypted(storage.map.get(KEY));
@@ -141,7 +142,10 @@ test('primo avvio con impostazioni vecchie e modelli locali: chiavi via dal disc
 	assert.equal(saved.globalSettings.aiInstructions, 'rispondi in italiano');
 	assert.equal(saved.globalSettings.isOnboardingComplete, true);
 	assert.deepEqual(saved.mcpUserStateOfName, old.mcpUserStateOfName);
-	assert.deepEqual(saved.lastModelOfCliAgent, { codex: 'gpt-x', altra: '' });
+	// delle IA in CLI restano i dati salvati (non più letti); l'ultimo modello usato di ogni CLI non serve più e va via
+	assert.deepEqual(saved.settingsOfProvider.cliAgent, old.settingsOfProvider.cliAgent);
+	assert.equal('lastModelOfCliAgent' in saved, false);
+	assert.equal('lastModelOfCliAgent' in service.state, false);
 	assert.equal(saved.settingsOfProvider.voxLocal.folder, 'E:\\Vox\\ia-locali');
 
 	assert.deepEqual(storage.removals, []);
@@ -153,28 +157,30 @@ test('primo avvio con impostazioni vecchie e modelli locali: chiavi via dal disc
 	const notice = service.takeRemovedProvidersNotice();
 	assert.deepEqual(notice.providersWithRemovedSecrets, ['anthropic', 'openAI', 'openAICompatible', 'gemini', 'liteLLM']);
 	assert.deepEqual(notice.replacedSelections.map(s => [s.featureName, s.providerName, s.replacement?.modelName]), [
-		['Chat', 'anthropic', 'qwen3.5-9b'], ['Ctrl+K', 'anthropic', 'qwen3.5-9b'], ['Autocomplete', 'ollama', 'qwen2.5-coder-7b'], ['Apply', 'openAI', 'qwen3.5-9b'],
+		['Chat', 'anthropic', 'qwen3.5-9b'], ['Ctrl+K', 'anthropic', 'qwen3.5-9b'], ['Autocomplete', 'ollama', 'qwen2.5-coder-7b'], ['Apply', 'openAI', 'qwen3.5-9b'], ['SCM', 'cliAgent', 'qwen3.5-9b'],
 	]);
 	const text = api.textOfRemovedProvidersNotice(notice, names);
-	assert.equal(text, 'Vox ora usa solo le IA locali e le IA in CLI installate su questo PC: gli altri fornitori sono stati tolti.'
+	assert.equal(text, 'Vox ora usa solo le IA locali di questo PC: gli altri fornitori e le IA in CLI sono stati tolti.'
 		+ ' Le chiavi API e le altre credenziali salvate di questi fornitori sono state cancellate dalle impostazioni: Anthropic, OpenAI, OpenAI-Compatible, Gemini, LiteLLM.'
 		+ ' «Chat», «Ctrl+K»: claude-opus-4-0 (Anthropic) è stato sostituito con qwen3.5-9b (IA locali).'
 		+ ' «Autocomplete»: llama3 (Ollama) è stato sostituito con qwen2.5-coder-7b (IA locali).'
-		+ ' «Apply»: gpt-4o (OpenAI) è stato sostituito con qwen3.5-9b (IA locali).');
+		+ ' «Apply»: gpt-4o (OpenAI) è stato sostituito con qwen3.5-9b (IA locali).'
+		+ ' «SCM»: altra (IA in CLI) è stato sostituito con qwen3.5-9b (IA locali).');
 	assert.equal(service.takeRemovedProvidersNotice(), null);
 	assert.equal(storage.map.has(NOTICE_KEY), false);
 });
 
-test('senza modelli locali le funzioni passano alla CLI visibile; il completamento automatico resta senza modello', async () => {
+test('senza modelli locali le funzioni restano senza modello, anche se c\'erano delle CLI: nessuna richiesta parte verso di loro', async () => {
 	const storage = storageOf({ [KEY]: encrypted(oldSettings({ cli: [model('codex', 'autodetected', true), model('altra'), model('agy')] })) });
 	const service = await start(storage);
-	const cli = { providerName: 'cliAgent', modelName: 'altra' };
-	assert.deepEqual(service.state.modelSelectionOfFeature, { Chat: cli, 'Ctrl+K': cli, Autocomplete: null, Apply: cli, SCM: cli });
+	assert.deepEqual(service.state.modelSelectionOfFeature, { Chat: null, 'Ctrl+K': null, Autocomplete: null, Apply: null, SCM: null });
+	assert.deepEqual(service.state._modelOptions, []);
 	const text = api.textOfRemovedProvidersNotice(service.takeRemovedProvidersNotice(), names);
-	assert.ok(text.includes('«Chat», «Ctrl+K»: claude-opus-4-0 (Anthropic) è stato sostituito con altra (IA in CLI).'), text);
+	assert.ok(text.includes('«Chat», «Ctrl+K»: claude-opus-4-0 (Anthropic) non è più disponibile e non c\'è un modello con cui sostituirlo. Scegline uno nelle Impostazioni di Vox.'), text);
 	assert.ok(text.includes('«Autocomplete»: llama3 (Ollama) non è più disponibile e non c\'è un modello con cui sostituirlo. Scegline uno nelle Impostazioni di Vox.'), text);
+	assert.ok(text.includes('«SCM»: altra (IA in CLI) non è più disponibile e non c\'è un modello con cui sostituirlo. Scegline uno nelle Impostazioni di Vox.'), text);
 	// la scelta salvata è quella che l'avviso dichiara
-	assert.deepEqual(decrypted(storage.map.get(KEY)).modelSelectionOfFeature.Chat, cli);
+	assert.deepEqual(decrypted(storage.map.get(KEY)).modelSelectionOfFeature, { Chat: null, 'Ctrl+K': null, Autocomplete: null, Apply: null, SCM: null });
 });
 
 test('primo avvio dopo l\'aggiornamento: il modello di completamento si scopre a finestra aperta e l\'avviso lo riporta', async () => {
@@ -198,7 +204,7 @@ test('primo avvio dopo l\'aggiornamento: il modello di completamento si scopre a
 	assert.equal(service.takeRemovedProvidersNotice(), null);
 });
 
-test('senza modelli locali né CLI: nessun errore, le funzioni restano senza modello e l\'avviso lo dice', async () => {
+test('senza modelli locali e senza CLI salvate: nessun errore, le funzioni restano senza modello e l\'avviso lo dice', async () => {
 	const storage = storageOf({ [KEY]: encrypted(oldSettings({ cli: [] })) });
 	const service = await start(storage);
 	assert.deepEqual(service.state.modelSelectionOfFeature, { Chat: null, 'Ctrl+K': null, Autocomplete: null, Apply: null, SCM: null });
@@ -228,19 +234,53 @@ test('un avviso non ancora mostrato non si perde se Vox viene chiuso subito, e n
 	const second = await start(storage);
 	const notice = second.takeRemovedProvidersNotice();
 	assert.deepEqual(notice.providersWithRemovedSecrets, ['anthropic', 'openAI', 'openAICompatible', 'gemini', 'liteLLM']);
-	assert.equal(notice.replacedSelections.length, 4);
+	assert.equal(notice.replacedSelections.length, 5);
 	assert.equal((await start(storage)).takeRemovedProvidersNotice(), null);
+});
+
+test('impostazioni della versione con le sole IA locali e IA in CLI: la CLI scelta si azzera e l\'avviso lo dice', async () => {
+	const state = api.defaultState();
+	state.settingsOfProvider.voxLocal = { ...state.settingsOfProvider.voxLocal, folder: 'E:\\Vox\\ia-locali', models: [model('qwen3.5-9b')] };
+	state.settingsOfProvider.cliAgent = { codexCommand: 'C:\\strumenti\\codex.cmd', timeoutSeconds: '900', models: [model('codex'), model('agy')], _didFillInProviderSettings: true };
+	state.modelSelectionOfFeature = { ...state.modelSelectionOfFeature, Chat: { providerName: 'cliAgent', modelName: 'codex:gpt-x' }, 'Ctrl+K': { providerName: 'voxLocal', modelName: 'qwen3.5-9b' }, SCM: { providerName: 'voxLocal', modelName: 'qwen3.5-9b' } };
+	state.optionsOfModelSelection.Chat = { cliAgent: { 'codex:gpt-x': { reasoningEnabled: true } } };
+	state.lastModelOfCliAgent = { codex: 'gpt-x' };
+	delete state._modelOptions;
+	const storage = storageOf({ [KEY]: encrypted(state), [api.VOX_LOCAL_CONTEXT_WINDOWS_KEY]: '{"qwen3.5-9b":8192}' });
+	const service = await start(storage);
+	const local = { providerName: 'voxLocal', modelName: 'qwen3.5-9b' };
+	assert.deepEqual(service.state.modelSelectionOfFeature.Chat, local);
+	assert.deepEqual(service.state.modelSelectionOfFeature['Ctrl+K'], local);
+	assert.deepEqual(Object.keys(service.state._modelOptions.map(option => option.selection.providerName).reduce((all, name) => ({ ...all, [name]: true }), {})), ['voxLocal']);
+	assert.equal('lastModelOfCliAgent' in service.state, false);
+	// sul disco: la scelta nuova, i dati delle CLI com'erano (non più letti) e niente ultimo modello delle CLI
+	const saved = decrypted(storage.map.get(KEY));
+	assert.deepEqual(saved.modelSelectionOfFeature.Chat, local);
+	assert.deepEqual(saved.settingsOfProvider.cliAgent, state.settingsOfProvider.cliAgent);
+	assert.deepEqual(saved.optionsOfModelSelection.Chat, state.optionsOfModelSelection.Chat);
+	assert.equal('lastModelOfCliAgent' in saved, false);
+	// l'avviso: nessuna chiave cancellata (le CLI non ne avevano), una sostituzione
+	const notice = service.takeRemovedProvidersNotice();
+	assert.deepEqual(notice, { providersWithRemovedSecrets: [], replacedSelections: [{ featureName: 'Chat', providerName: 'cliAgent', modelName: 'codex:gpt-x', replacement: local }] });
+	assert.equal(api.textOfRemovedProvidersNotice(notice, names), 'Vox ora usa solo le IA locali di questo PC: gli altri fornitori e le IA in CLI sono stati tolti.'
+		+ ' «Chat»: codex:gpt-x (IA in CLI) è stato sostituito con qwen3.5-9b (IA locali).');
+	// secondo avvio: niente da pulire, nessuna scrittura e nessun avviso
+	storage.writes.length = 0;
+	const second = await start(storage);
+	assert.deepEqual(storage.writes, []);
+	assert.equal(second.takeRemovedProvidersNotice(), null);
+	assert.deepEqual(second.state.modelSelectionOfFeature.Chat, local);
 });
 
 test('impostazioni senza fornitori tolti: avvio senza scritture e senza avviso', async () => {
 	const state = api.defaultState();
-	state.settingsOfProvider.cliAgent.models = [model('codex')];
-	state.modelSelectionOfFeature.Chat = { providerName: 'cliAgent', modelName: 'codex' };
-	const storage = storageOf({ [KEY]: encrypted(state) });
+	state.settingsOfProvider.voxLocal = { ...state.settingsOfProvider.voxLocal, folder: 'E:\\Vox\\ia-locali', models: [model('qwen3.5-9b')] };
+	state.modelSelectionOfFeature.Chat = { providerName: 'voxLocal', modelName: 'qwen3.5-9b' };
+	const storage = storageOf({ [KEY]: encrypted(state), [api.VOX_LOCAL_CONTEXT_WINDOWS_KEY]: '{"qwen3.5-9b":8192}' });
 	const service = await start(storage);
 	assert.deepEqual(storage.writes, []);
 	assert.equal(service.takeRemovedProvidersNotice(), null);
-	assert.deepEqual(service.state.modelSelectionOfFeature.Chat, { providerName: 'cliAgent', modelName: 'codex' });
+	assert.deepEqual(service.state.modelSelectionOfFeature.Chat, { providerName: 'voxLocal', modelName: 'qwen3.5-9b' });
 	// primo avvio in assoluto: niente di salvato, niente da scrivere
 	const empty = storageOf();
 	await start(empty);
@@ -268,7 +308,7 @@ test('se il salvataggio della pulizia fallisce l\'avvio riesce lo stesso e non s
 	assert.equal(errors.length, 1);
 	// in memoria le chiavi non ci sono già più e nessuna richiesta può partire verso i fornitori tolti
 	assert.ok(withoutSecrets(JSON.stringify(service.state)));
-	assert.equal(service.state.modelSelectionOfFeature.Chat.providerName, 'cliAgent');
+	assert.deepEqual(service.state.modelSelectionOfFeature, { Chat: null, 'Ctrl+K': null, Autocomplete: null, Apply: null, SCM: null });
 	assert.equal(storage.map.get(KEY), original);
 	assert.equal(storage.map.has(NOTICE_KEY), false);
 	// al prossimo avvio, con il disco che funziona, la pulizia si ripete e l'avviso arriva
@@ -304,21 +344,22 @@ test('importare un file di impostazioni di una versione precedente: chiavi tolte
 	assert.deepEqual(imported, copy);
 	assert.ok(withoutSecrets(JSON.stringify(service.state)));
 	assert.ok(withoutSecrets(JSON.stringify(decrypted(storage.map.get(KEY)))));
-	assert.deepEqual(service.state.modelSelectionOfFeature.Chat, { providerName: 'cliAgent', modelName: 'codex' });
-	assert.equal(service.state.modelSelectionOfFeature.Autocomplete, null);
-	assert.deepEqual(service.state.modelSelectionOfFeature.SCM, null, 'la CLI scelta nel file non è fra quelle visibili qui');
+	// qui non ci sono modelli locali: le funzioni restano senza modello, comprese quelle che nel file usavano una CLI
+	assert.deepEqual(service.state.modelSelectionOfFeature, { Chat: null, 'Ctrl+K': null, Autocomplete: null, Apply: null, SCM: null });
+	assert.equal('lastModelOfCliAgent' in service.state, false);
+	assert.equal('lastModelOfCliAgent' in decrypted(storage.map.get(KEY)), false);
 	assert.equal(service.changes, 2);
 	// come all'avvio: l'avviso viene salvato e segnalato subito, e dice che cosa è cambiato
 	assert.equal(service.notices, 1);
 	const notice = service.takeRemovedProvidersNotice();
 	assert.deepEqual(notice.providersWithRemovedSecrets, ['anthropic', 'openAI', 'openAICompatible', 'gemini', 'liteLLM']);
-	assert.deepEqual(notice.replacedSelections.find(s => s.featureName === 'Chat').replacement, { providerName: 'cliAgent', modelName: 'codex' });
+	assert.deepEqual(notice.replacedSelections.map(s => [s.featureName, s.providerName, s.replacement]), [['Chat', 'anthropic', null], ['Ctrl+K', 'anthropic', null], ['Autocomplete', 'ollama', null], ['Apply', 'openAI', null], ['SCM', 'cliAgent', null]]);
 	assert.equal(service.takeRemovedProvidersNotice(), null);
 	// Applica e messaggi di commit seguono la chat (scelta predefinita del file importato)
 	assert.deepEqual(service.syncs, ['Apply', 'SCM']);
 	// riportare le impostazioni a quelle predefinite continua a funzionare, senza avvisi
 	await service.resetState();
-	assert.deepEqual(Object.keys(service.state.settingsOfProvider), ['voxLocal', 'cliAgent']);
+	assert.deepEqual(Object.keys(service.state.settingsOfProvider), ['voxLocal']);
 	assert.equal(service.notices, 1);
 	assert.equal(storage.map.has(NOTICE_KEY), false);
 });
@@ -337,51 +378,33 @@ test('importare un file di impostazioni: rispetta chi non fa seguire la chat e c
 	assert.deepEqual(service.syncs, []);
 	assert.deepEqual(service.state.settingsOfProvider.voxLocal.models, []);
 	assert.deepEqual(service.state.overridesOfModel, api.defaultState().overridesOfModel);
-	assert.deepEqual(service.state.modelSelectionOfFeature.Apply, { providerName: 'cliAgent', modelName: 'codex' });
+	assert.equal(service.state.modelSelectionOfFeature.Apply, null);
 	assert.equal(service.notices, 1);
 	assert.ok(storage.map.has(NOTICE_KEY));
 });
 
-test('una funzione passata a una CLI all\'avvio prende il modello locale trovato dal primo rilevamento, e l\'avviso lo riporta', async () => {
+test('una funzione rimasta senza modello all\'avvio prende il modello locale trovato dal primo rilevamento, e l\'avviso lo riporta', async () => {
 	// nessun modello locale salvato: la versione precedente non li aveva ancora rilevati
 	const storage = storageOf({ [KEY]: encrypted(oldSettings()) });
 	const service = await start(storage);
-	const codex = { providerName: 'cliAgent', modelName: 'codex' }, local = modelName => ({ providerName: 'voxLocal', modelName });
-	assert.deepEqual(service.state.modelSelectionOfFeature.Chat, codex);
-	assert.deepEqual(service.state.modelSelectionOfFeature.Apply, codex);
-	// prima del rilevamento l'utente sceglie a mano un altro modello della CLI per Applica
-	await service.setModelSelectionOfFeature('Apply', { providerName: 'cliAgent', modelName: 'codex:mio' });
-	// un rilevamento che non trova ancora niente non chiude la questione
+	const local = modelName => ({ providerName: 'voxLocal', modelName });
+	assert.equal(service.state.modelSelectionOfFeature.Chat, null);
+	assert.equal(service.state.modelSelectionOfFeature.SCM, null);
+	// un rilevamento che non trova ancora niente non cambia niente
 	service.setAutodetectedModels('voxLocal', [], undefined, false);
-	assert.deepEqual(service.state.modelSelectionOfFeature.Chat, codex);
+	assert.equal(service.state.modelSelectionOfFeature.Chat, null);
 	// primo rilevamento con dei modelli: uno da chat e uno di completamento
 	api.setVoxLocalContextWindows([{ name: 'qwen3.5-9b', contextWindow: 8192, uso: 'chat' }, { name: 'qwen2.5-coder-7b', contextWindow: 8192, uso: 'completamento' }]);
 	service.setAutodetectedModels('voxLocal', ['qwen2.5-coder-7b', 'qwen3.5-9b'], undefined, true);
-	assert.deepEqual(service.state.modelSelectionOfFeature.Chat, local('qwen3.5-9b'));
-	assert.deepEqual(service.state.modelSelectionOfFeature['Ctrl+K'], local('qwen3.5-9b'));
-	assert.deepEqual(service.state.modelSelectionOfFeature.Autocomplete, local('qwen2.5-coder-7b'));
-	assert.deepEqual(service.state.modelSelectionOfFeature.Apply, { providerName: 'cliAgent', modelName: 'codex:mio' }, 'la scelta fatta a mano resta');
-	assert.deepEqual(service.state.modelSelectionOfFeature.SCM, { providerName: 'cliAgent', modelName: 'altra' }, 'la CLI scelta prima dell\'aggiornamento resta');
+	assert.deepEqual(service.state.modelSelectionOfFeature, {
+		Chat: local('qwen3.5-9b'), 'Ctrl+K': local('qwen3.5-9b'), Autocomplete: local('qwen2.5-coder-7b'), Apply: local('qwen3.5-9b'), SCM: local('qwen3.5-9b'),
+	});
 	await new Promise(resolve => setTimeout(resolve, 0));
 	assert.deepEqual(decrypted(storage.map.get(KEY)).modelSelectionOfFeature.Chat, local('qwen3.5-9b'));
 	const text = api.textOfRemovedProvidersNotice(service.takeRemovedProvidersNotice(), names);
 	assert.ok(text.includes('«Chat», «Ctrl+K»: claude-opus-4-0 (Anthropic) è stato sostituito con qwen3.5-9b (IA locali).'), text);
-	// vale una volta sola: dopo l'avviso, o dopo il primo rilevamento, una CLI non viene più sostituita da sola
-	await service.setModelSelectionOfFeature('Chat', codex);
-	service.setAutodetectedModels('voxLocal', ['qwen2.5-coder-7b', 'qwen3.5-9b', 'altro'], undefined, false);
-	assert.deepEqual(service.state.modelSelectionOfFeature.Chat, codex);
-});
-
-test('una CLI scelta di nuovo a mano dopo l\'avvio non viene sostituita dal modello locale', async () => {
-	const service = await start(storageOf({ [KEY]: encrypted(oldSettings()) }));
-	const codex = { providerName: 'cliAgent', modelName: 'codex' };
-	assert.deepEqual(service.state.modelSelectionOfFeature.Chat, codex);
-	await service.setModelSelectionOfFeature('Chat', { providerName: 'cliAgent', modelName: 'altra' });
-	await service.setModelSelectionOfFeature('Chat', codex);
-	api.setVoxLocalContextWindows([{ name: 'qwen3.5-9b', contextWindow: 8192, uso: 'chat' }]);
-	service.setAutodetectedModels('voxLocal', ['qwen3.5-9b'], undefined, true);
-	assert.deepEqual(service.state.modelSelectionOfFeature.Chat, codex);
-	assert.deepEqual(service.state.modelSelectionOfFeature['Ctrl+K'], { providerName: 'voxLocal', modelName: 'qwen3.5-9b' });
+	assert.ok(text.includes('«SCM»: altra (IA in CLI) è stato sostituito con qwen3.5-9b (IA locali).'), text);
+	assert.equal(text.includes('non c\'è un modello con cui sostituirlo'), false, text);
 });
 
 test('importare un file con le mappe incomplete (senza messaggi di commit, modifiche ai modelli solo dei vecchi fornitori) non dà errori', async () => {
@@ -396,15 +419,6 @@ test('importare un file con le mappe incomplete (senza messaggi di commit, modif
 	assert.deepEqual(service.state.overridesOfModel.voxLocal, {});
 	assert.deepEqual(service.state.overridesOfModel.anthropic, { 'mio-claude': { contextWindow: 200000 } });
 	assert.equal(service.state.globalSettings.syncSCMToChat, api.defaultState().globalSettings.syncSCMToChat);
-});
-
-test('dopo che l\'avviso è stato mostrato, la CLI presa all\'avvio non cambia più da sola', async () => {
-	const storage = storageOf({ [KEY]: encrypted(oldSettings({ cli: [model('codex')] })) });
-	const service = await start(storage);
-	service.takeRemovedProvidersNotice();
-	api.setVoxLocalContextWindows([{ name: 'qwen3.5-9b', contextWindow: 8192, uso: 'chat' }]);
-	service.setAutodetectedModels('voxLocal', ['qwen3.5-9b'], undefined, true);
-	assert.deepEqual(service.state.modelSelectionOfFeature.Chat, { providerName: 'cliAgent', modelName: 'codex' });
 });
 
 test('se in modelli.json cambia solo l\'uso di un modello, i modelli scelti si ricontrollano', async () => {
@@ -427,13 +441,13 @@ test('se in modelli.json cambia solo l\'uso di un modello, i modelli scelti si r
 	assert.deepEqual(service.state.modelSelectionOfFeature.Autocomplete, local('a'));
 });
 
-test('messaggi di commit con un fornitore tolto e chat su una CLI: passano a un modello locale, non alla CLI della chat', async () => {
+test('chat su una CLI e messaggi di commit con un fornitore tolto: tutte e due passano al modello locale', async () => {
 	const old = oldSettings({ folder: 'E:\\Vox\\ia-locali', local: [model('qwen3.5-9b')] });
 	old.globalSettings = { ...old.globalSettings, syncSCMToChat: false };
 	old.modelSelectionOfFeature.Chat = { providerName: 'cliAgent', modelName: 'codex' };
 	old.modelSelectionOfFeature.SCM = { providerName: 'openAI', modelName: 'gpt-4o' };
 	const service = await start(storageOf({ [KEY]: encrypted(old), [api.VOX_LOCAL_CONTEXT_WINDOWS_KEY]: '{"qwen3.5-9b":8192}' }));
-	assert.deepEqual(service.state.modelSelectionOfFeature.Chat, { providerName: 'cliAgent', modelName: 'codex' });
+	assert.deepEqual(service.state.modelSelectionOfFeature.Chat, { providerName: 'voxLocal', modelName: 'qwen3.5-9b' });
 	assert.deepEqual(service.state.modelSelectionOfFeature.SCM, { providerName: 'voxLocal', modelName: 'qwen3.5-9b' });
 });
 
@@ -442,7 +456,7 @@ test('impostazioni salvate che non si riescono a caricare: si riparte da quelle 
 	const unusable = { settingsOfProvider: { anthropic: { apiKey: SECRETS[0], models: [model('claude-opus-4-0', 'default')] }, liteLLM: { endpoint: `https://${SECRETS[3]}@esempio.invalid/v1` } }, modelSelectionOfFeature: { Chat: { providerName: 'anthropic', modelName: 'claude-opus-4-0' } } };
 	const storage = storageOf({ [KEY]: encrypted(unusable) });
 	const service = await start(storage);
-	assert.deepEqual(Object.keys(service.state.settingsOfProvider), ['voxLocal', 'cliAgent']);
+	assert.deepEqual(Object.keys(service.state.settingsOfProvider), ['voxLocal']);
 	const saved = decrypted(storage.map.get(KEY));
 	assert.ok(withoutSecrets(JSON.stringify(saved)));
 	// il resto della copia salvata resta com'era: solo i segreti sono stati tolti

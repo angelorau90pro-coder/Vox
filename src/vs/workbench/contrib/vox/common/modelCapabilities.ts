@@ -15,16 +15,6 @@ export const defaultProviderSettings = {
 	voxLocal: {
 		folder: '',
 	},
-	cliAgent: {
-		codexCommand: '',
-		agyCommand: '',
-		devinCommand: '',
-		copilotCommand: '',
-		opencodeCommand: '',
-		kimiCommand: '',
-		altraCommand: '',
-		timeoutSeconds: '600',
-	},
 
 } as const
 
@@ -33,7 +23,6 @@ export const defaultProviderSettings = {
 
 export const defaultModelsOfProvider = {
 	voxLocal: [], // autodetected (modelli.json)
-	cliAgent: [],
 
 } as const satisfies Record<ProviderName, string[]>
 
@@ -399,7 +388,6 @@ export const isVoxLocalCompletionModel = (modelName: string): boolean => complet
 
 const modelSettingsOfProvider: { [providerName in ProviderName]: VoxStaticProviderInfo } = {
 	voxLocal: voxLocalSettings,
-	cliAgent: { modelOptions: {}, modelOptionsFallback: () => null },
 } as const
 
 
@@ -415,8 +403,6 @@ export const getModelCapabilities = (
 	| { modelName: string; recognizedModelName?: undefined; isUnrecognizedModel: true }
 ) => {
 
-	// Le CLI gestiscono i propri strumenti: gli override non devono attivare tool o reasoning di Vox.
-	if (providerName === 'cliAgent') return { ...defaultModelOptions, contextWindow: 32_768, supportsSystemMessage: 'system-role', modelName, recognizedModelName: modelName, isUnrecognizedModel: false }
 
 	const lowercaseModelName = modelName.toLowerCase()
 

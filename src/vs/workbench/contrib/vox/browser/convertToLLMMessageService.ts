@@ -372,11 +372,8 @@ const prepareMessages = ({
 	const requestIdx = currentRequestIdx > 0 ? currentRequestIdx - 1 : -1
 
 	let llmChatMessages: OpenAILLMChatMessage[] = []
-	if (providerName === 'cliAgent') {
-		llmChatMessages = messages.map(m => ({ role: m.role === 'tool' ? 'user' : m.role, content: m.content }))
-	}
 	// XML tool behavior, anche per un formato salvato che non è più riconosciuto (per esempio un vecchio 'anthropic-style')
-	else if (specialToolFormat !== 'openai-style') {
+	if (specialToolFormat !== 'openai-style') {
 		llmChatMessages = prepareMessages_XML_tools(messages as SimpleLLMMessage[], requestIdx)
 	}
 	else {
@@ -478,8 +475,8 @@ export interface IConvertToLLMMessageService {
 	prepareFIMMessage(opts: { messages: LLMFIMMessage, }): { prefix: string, suffix: string, stopTokens: string[] }
 	// VOX: misure del pannello di contesto. La stessa preparazione dell'invio, con la richiesta che si sta scrivendo
 	// (`draft` e i file allegati) in fondo; non tocca il messaggio di sistema fissato per la conversazione.
-	// `null` senza modello; `cli` per le IA in CLI, che gestiscono da sé il proprio contesto.
-	measureChatContext(opts: { chatMessages: ChatMessage[], chatMode: ChatMode, modelSelection: ModelSelection | null, threadId: string, draft: string, selections: StagingSelectionItem[] }): Promise<{ kind: 'cli' } | { kind: 'local', measures: ContextMeasures } | null>
+	// `null` senza modello.
+	measureChatContext(opts: { chatMessages: ChatMessage[], chatMode: ChatMode, modelSelection: ModelSelection | null, threadId: string, draft: string, selections: StagingSelectionItem[] }): Promise<{ kind: 'local', measures: ContextMeasures } | null>
 	// cambiano le premesse delle misure che la pagina non vede: contesto di progetto (.vox/), strumenti MCP, cartelle del workspace.
 	// `contextPremisesVersion()` cresce a ogni cambio, anche quando nessuna vista è aperta ad ascoltare l'evento
 	readonly onDidChangeContextPremises: Event<void>
@@ -647,7 +644,6 @@ class ConvertToLLMMessageService extends Disposable implements IConvertToLLMMess
 	measureChatContext: IConvertToLLMMessageService['measureChatContext'] = async ({ chatMessages, chatMode, modelSelection, threadId, draft, selections }) => {
 		if (modelSelection === null) return null
 		const { providerName, modelName } = modelSelection
-		if (providerName === 'cliAgent') return { kind: 'cli' }
 
 		const { overridesOfModel } = this.voxSettingsService.state
 		const { specialToolFormat, contextWindow, supportsSystemMessage } = getModelCapabilities(providerName, modelName, overridesOfModel)
@@ -760,9 +756,8 @@ class ConvertToLLMMessageService extends Disposable implements IConvertToLLMMess
 		return { openFiles, activeFile }
 	}
 
-	// Il messaggio di sistema resta fermo solo con le IA locali (è llama-server che ne trae vantaggio): le IA in CLI
-	// lo ricevono aggiornato a ogni richiesta, come prima, e non hanno bisogno di note. Con il messaggio di sistema
-	// integrato disattivato Vox non comunica i file aperti, quindi nemmeno la nota.
+	// Il messaggio di sistema resta fermo con le IA locali (è llama-server che ne trae vantaggio). Con il messaggio
+	// di sistema integrato disattivato Vox non comunica i file aperti, quindi nemmeno la nota.
 	// Limite noto: durante un giro dell'agente (più richieste per un messaggio) il modello locale non viene avvisato
 	// se l'utente cambia file; lo saprà dal messaggio successivo, e intanto ha gli strumenti per leggere i file.
 	editorStateNoteForNewUserMessage: IConvertToLLMMessageService['editorStateNoteForNewUserMessage'] = (threadId, earlierNotes, modelSelection) => {
@@ -815,15 +810,6 @@ class ConvertToLLMMessageService extends Disposable implements IConvertToLLMMess
 		const openedURIs = editorSnapshot.openFiles
 		const activeURI = editorSnapshot.activeFile
 
-		// La CLI riceve contesto e permessi, senza istruzioni per invocare gli strumenti di Vox.
-		if (providerName === 'cliAgent') return [
-			'Usa soltanto gli strumenti della tua CLI e restituisci la risposta finale in testo.',
-			chatMode === 'agent' ? 'Puoi modificare i file, e soltanto nel workspace, solo se i tuoi permessi lo consentono: se sei in sola lettura non modificare nulla e descrivi le modifiche da fare.' : 'Modalità sola lettura: non modificare file.',
-			'Workspace: ' + workspaceFolders.join(', '),
-			'File attivo: ' + (activeURI || ''),
-			'File aperti: ' + openedURIs.join(', '),
-			directoryStr,
-		].join('\n\n')
 
 		const includeXMLToolDefinitions = !specialToolFormat
 
@@ -915,7 +901,7 @@ class ConvertToLLMMessageService extends Disposable implements IConvertToLLMMess
 		const { disableSystemMessage } = this.voxSettingsService.state.globalSettings;
 		// (se è disattivato non si calcola: niente albero delle cartelle letto a vuoto e niente stato dell'editor in memoria)
 		const fullSystemMessage = disableSystemMessage ? '' : await this._generateChatMessagesSystemMessage(chatMode, specialToolFormat, providerName, threadId)
-		// Il contesto di progetto (.vox/: istruzioni, memoria, conoscenza) vale per ogni IA, CLI comprese,
+		// Il contesto di progetto (.vox/: istruzioni, memoria, conoscenza) vale per ogni modello
 		// e resta anche quando il messaggio di sistema integrato è disattivato, come le istruzioni dell'utente.
 		const projectContextBlock = await this.projectContextService.getProjectContextBlock()
 		const systemMessage = [fullSystemMessage, projectContextBlock].filter(s => !!s).join('\n\n');
@@ -927,12 +913,12 @@ class ConvertToLLMMessageService extends Disposable implements IConvertToLLMMess
 		const isReasoningEnabled = getIsReasoningEnabledState('Chat', providerName, modelName, modelSelectionOptions, overridesOfModel)
 		const reservedOutputTokenSpace = getReservedOutputTokenSpace(providerName, modelName, { isReasoningEnabled, overridesOfModel })
 		// VOX: le note sui file aperti scritte per un'IA locale restano nella conversazione salvata, ma non vanno a
-		// un'IA in CLI scelta più tardi né a chi ha disattivato il messaggio di sistema integrato: lì si tolgono
+		// chi ha disattivato il messaggio di sistema integrato: lì si tolgono
 		// (percorsi di file aperti in passato, e uno stato che può contraddire quello attuale)
 		const llmMessages = this._chatMessagesToSimpleMessages(chatMessages, providerName === 'voxLocal' && !disableSystemMessage)
 		// VOX: con il formato nativo le definizioni degli strumenti viaggiano fuori dai messaggi (con il formato XML
 		// sono già nel messaggio di sistema): la loro misura si toglie dallo spazio disponibile
-		const nativeTools = specialToolFormat && providerName !== 'cliAgent' ? availableTools(chatMode, this.mcpService.getMCPTools()) : undefined
+		const nativeTools = specialToolFormat ? availableTools(chatMode, this.mcpService.getMCPTools()) : undefined
 		const nativeToolsChars = nativeToolsCharsOf(nativeTools)
 
 		const { messages, separateSystemMessage } = prepareMessages({

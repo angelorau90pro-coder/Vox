@@ -424,7 +424,7 @@ export const LocalModelLibrary = ({ detection = noDetection }: { detection?: Loc
 	const renderDetectionLine = (announce: boolean) => detectionText
 		? <div role={announce ? 'alert' : 'status'} className="text-xs text-vox-warning">{detectionText}</div>
 		: notice?.tipo === 'nonConfigurata'
-			? <div role="status" className="text-xs text-vox-fg-3">{t("Local AI is not configured: no ia-locali folder was found. You can use the CLI AI in the meantime, or set it up as described below.")}</div>
+			? <div role="status" className="text-xs text-vox-fg-3">{t("Local AI is not configured: no ia-locali folder was found. Set it up as described below.")}</div>
 			: null;
 	const detectionLine = renderDetectionLine(true);
 

@@ -35,7 +35,7 @@ Per usare librerie Node o accedere al sistema dal lato `browser/`, Vox adotta du
 
 ### Canali IPC (`browser`/`common` ↔ `electron-main`)
 
-- **LLM e modelli**: `common/sendLLMMessageService.ts` (`ILLMMessageService`) comunica sul canale `vox-channel-llmMessage` con `electron-main/sendLLMMessageChannel.ts` (`LLMMessageChannel`). Espone i comandi `sendLLMMessage`, `abort`, `cliAgentList`, `cliAgentModels`, `voxLocalList` e gli eventi in streaming `onText_sendLLMMessage`, `onFinalMessage_sendLLMMessage`, `onError_sendLLMMessage`, oltre agli eventi di risposta dell'elenco dei modelli locali (`onSuccess_list_voxLocal`, `onError_list_voxLocal`).
+- **LLM e modelli**: `common/sendLLMMessageService.ts` (`ILLMMessageService`) comunica sul canale `vox-channel-llmMessage` con `electron-main/sendLLMMessageChannel.ts` (`LLMMessageChannel`). Espone i comandi `sendLLMMessage`, `abort`, `voxLocalList` e gli eventi in streaming `onText_sendLLMMessage`, `onFinalMessage_sendLLMMessage`, `onError_sendLLMMessage`, oltre agli eventi di risposta dell'elenco dei modelli locali (`onSuccess_list_voxLocal`, `onError_list_voxLocal`).
 - **Server MCP**: `common/mcpService.ts` (`IMCPService`) comunica sul canale `vox-channel-mcp` con `electron-main/mcpChannel.ts` (`MCPChannel`), che avvia i server di `~/.vox/mcp.json` (stdio, HTTP o SSE). Un server spento dall'utente non viene avviato; alla chiusura di Vox i server avviati si chiudono.
 - **Source Control (messaggi di commit)**: `browser/voxSCMService.ts` comunica con `electron-main/voxSCMMainService.ts`, esposto come canale `vox-channel-scm` con `ProxyChannel`. Tutti i canali sono registrati in `src/vs/code/electron-main/app.ts`.
 - **Informazioni di debug**: `common/voxDebugInfoService.ts` (`IVoxDebugInfoService`) usa `ProxyChannel.toService` sul canale `vox-channel-debug-info` con `electron-main/voxDebugInfoMainService.ts`, per il comando «Vox: Log Debug Info» (versione e sistema operativo, mostrati solo sul PC). Vox non raccoglie statistiche d'uso.
@@ -92,24 +92,11 @@ React / editCodeService
 ```
 
 - **`sendLLMMessage.ts`**: gestisce gli eventi `onText`, `onFinalMessage`, `onError` e la funzione di annullamento (`abortRef`). Non prepara né invia statistiche d'uso.
-- **`sendLLMMessage.impl.ts`**: associa ogni `ProviderName` in `sendLLMMessageToProviderImplementation` (`sendChat`, `sendFIM`, `list`). I fornitori sono solo due:
+- **`sendLLMMessage.impl.ts`**: associa ogni `ProviderName` in `sendLLMMessageToProviderImplementation` (`sendChat`, `sendFIM`, `list`). Il fornitore è uno solo:
   - `voxLocal`: chat, completamento automatico (`sendFIM`, in `voxLocalFIM.ts`, tramite `/infill` di llama-server) ed elenco dei modelli. Il client `openai` viene creato solo da `newVoxLocalSDK`, che accetta soltanto indirizzi di questo PC (`isLoopbackURL`) e non segue i reindirizzamenti (`withoutRedirects`, in `providerGuard.ts`); lo stesso vale per `/infill`.
-  - `cliAgent`: solo chat (`sendFIM` e `list` sono `null`).
-- **`providerGuard.ts`**: `isAllowedProviderName` è il primo controllo di `sendLLMMessage`: una richiesta per un fornitore diverso da `voxLocal` e `cliAgent` viene rifiutata prima di leggere impostazioni o avviare qualcosa.
-- **Fornitori tolti (`common/removedProviders.ts`, `common/removedProvidersNotice.ts`)**: l'elenco dei sedici fornitori tolti da Vox (i servizi in cloud e i server locali come Ollama, LM Studio e vLLM), la pulizia delle loro chiavi API dalle impostazioni salvate (`cleanRemovedProviders`) e l'avviso mostrato una volta dopo l'aggiornamento (`browser/removedProvidersNoticeContrib.ts`). La prova `electron-main/llmMessage/onlyLocalAndCli.test.mjs` controlla che non tornino librerie, fornitori o indirizzi di servizi in cloud.
+- **`providerGuard.ts`**: `isAllowedProviderName` è il primo controllo di `sendLLMMessage`: una richiesta per un fornitore diverso da `voxLocal` viene rifiutata prima di leggere impostazioni o avviare qualcosa.
+- **Fornitori tolti (`common/removedProviders.ts`, `common/removedProvidersNotice.ts`)**: l'elenco dei diciassette fornitori tolti da Vox (i servizi in cloud, i server locali come Ollama, LM Studio e vLLM, e le IA in CLI, `cliAgent`), la pulizia delle loro chiavi API e dei modelli scelti dalle impostazioni salvate (`cleanRemovedProviders`) e l'avviso mostrato una volta dopo l'aggiornamento (`browser/removedProvidersNoticeContrib.ts`). La prova `electron-main/llmMessage/onlyLocal.test.mjs` controlla che non tornino librerie, fornitori o indirizzi di servizi in cloud, né il codice che avviava le IA in CLI.
 - **`common/modelCapabilities.ts`**: definisce `defaultProviderSettings`, i modelli predefiniti e le capacità dei modelli (finestra di contesto, ragionamento, FIM, supporto tool).
-
----
-
-## Agenti CLI (`cliAgent`)
-
-Il provider `cliAgent` permette di usare strumenti CLI già installati e autenticati dall'utente, senza chiavi API in Vox. L'implementazione è in `electron-main/llmMessage/cliAgents.ts`; la guida tecnica dettagliata è in `electron-main/llmMessage/CLI_AGENTS.md`.
-
-- **CLI supportate in `CLI_AGENTS`**: `codex`, `agy`, `devin`, `copilot`, `opencode`, `kimi`, `altra`.
-- **Rilevamento e formato modelli**: cerca gli eseguibili nelle cartelle del `PATH` dentro Vox (senza `where.exe` né `which`) e, su Windows, poi nelle cartelle degli installer ufficiali, senza avviare le IA. Nel selettore della chat il valore salvato è `<ia>` oppure `<ia>:<modello>`.
-- **Sicurezza dell'avvio**: usa sempre `spawn(..., { shell: false })`. Su Windows gli shim `.cmd` di npm vengono risolti all'`.exe` del pacchetto oppure allo script JS sottostante, lanciato con il Node del `PATH` (senza Node, con quello di Vox tramite `ELECTRON_RUN_AS_NODE`). I prompt lunghi oltre 12.000 caratteri passano via `stdin` per Codex e Altra o come allegato temporaneo per OpenCode.
-- **Permessi**: chat normale e raccolta usano profili di sola lettura; la modalità agente abilita la modifica dei file nella prima cartella locale del workspace solo dopo consenso esplicito dell'utente (`kimi` resta sempre in sola lettura).
-- **Timeout e output**: il timeout predefinito è 600 secondi e termina l'albero dei processi (`taskkill /T /F` su Windows). `devin`, `copilot` e `altra` inviano lo streaming stdout ripulito dalle sequenze ANSI; `codex`, `opencode`, `kimi` e `agy` restituiscono la risposta finale estratta dagli eventi JSON.
 
 ---
 

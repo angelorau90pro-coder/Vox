@@ -40,8 +40,6 @@ import { IDirectoryStrService } from '../common/directoryStrService.js';
 import { FileOperationResult, IFileService, toFileOperationResult } from '../../../../platform/files/common/files.js';
 import { IMCPService } from '../common/mcpService.js';
 import { RawMCPToolCall } from '../common/mcpServiceTypes.js';
-import { IDialogService } from '../../../../platform/dialogs/common/dialogs.js';
-import { splitCliAgentModel } from '../common/voxSettingsTypes.js';
 import { PROJECT_DIR_NAME } from '../common/projectContext.js';
 import { createDelayedWriter, createThrottledNotifier } from '../common/helpers/coalesce.js';
 
@@ -328,40 +326,6 @@ class ChatThreadService extends Disposable implements IChatThreadService {
 	readonly streamState: ThreadStreamState = {}
 	state: ThreadsState // allThreads is persisted, currentThread is not
 
-	// chat in cui l'utente ha consentito alle IA in CLI di modificare i file della cartella indicata.
-	// Non si salva: al riavvio si richiede. La chiave lega il permesso a chat, IA e cartella.
-	private readonly _cliWriteAllowed = new Set<string>()
-
-	// Le IA in CLI modificano i file da sole, fuori dalle richieste di approvazione di Vox: prima di lasciarle
-	// scrivere si chiede all'utente, una volta per chat. Ritorna la cartella autorizzata (da passare tale e quale
-	// alla CLI, così il permesso vale solo per quella) oppure undefined = sola lettura.
-	// isStillValid dice se l'esecuzione che ha chiesto è ancora in corso: un consenso arrivato dopo l'interruzione non vale.
-	private async _askCliWritePermission(threadId: string, modelSelection: ModelSelection | null, chatMode: string | null, isStillValid: () => boolean): Promise<string | undefined> {
-		if (chatMode !== 'agent' || modelSelection?.providerName !== 'cliAgent') return undefined
-		const folder = this._workspaceContextService.getWorkspace().folders.find(f => f.uri.scheme === 'file')
-		if (!folder) return undefined // senza cartella la CLI non scrive comunque
-		const folderPath = folder.uri.fsPath
-		const { agent } = splitCliAgentModel(modelSelection.modelName)
-		const key = [threadId, agent, folder.uri.toString()].join(' | ')
-		if (this._cliWriteAllowed.has(key)) return folderPath
-		// due richieste uguali in attesa condividono la stessa finestra
-		let pending = this._cliWritePending.get(key)
-		if (!pending) {
-			pending = this._dialogService.confirm({
-				type: Severity.Warning,
-				message: t("Allow {0} to modify files in this project?", agent),
-				detail: t("Folder: {0}\n\nCLI AIs edit files on their own: Vox cannot show each change for approval before it is made. If you choose read-only, the AI can read the project but cannot change it.", folderPath),
-				primaryButton: t("Allow for this chat"),
-				cancelButton: t("Read-only"),
-			}).then(res => res.confirmed, () => false).finally(() => { this._cliWritePending.delete(key) })
-			this._cliWritePending.set(key, pending)
-		}
-		const confirmed = await pending
-		if (!confirmed || !isStillValid()) return undefined
-		this._cliWriteAllowed.add(key)
-		return folderPath
-	}
-	private readonly _cliWritePending = new Map<string, Promise<boolean>>()
 	private readonly _agentRunSeq = new Map<string, number>() // numero dell'ultima esecuzione dell'agente per chat
 	private readonly _abortSeq = new Map<string, number>() // quante volte si è premuto «Ferma» con qualcosa in corso, per chat
 
@@ -384,7 +348,6 @@ class ChatThreadService extends Disposable implements IChatThreadService {
 		@IDirectoryStrService private readonly _directoryStringService: IDirectoryStrService,
 		@IFileService private readonly _fileService: IFileService,
 		@IMCPService private readonly _mcpService: IMCPService,
-		@IDialogService private readonly _dialogService: IDialogService,
 	) {
 		super()
 		this._register(this._storageService.onWillSaveState(() => this._threadsWriter.flush()))
@@ -944,13 +907,6 @@ class ChatThreadService extends Disposable implements IChatThreadService {
 			// lo stato della chat ora è suo)
 			if (interrupted || !isStillValid()) return
 		}
-		// IA in CLI in modalità Agente: possono scrivere solo se l'utente lo consente (una domanda per chat).
-		// Si chiede dopo l'eventuale strumento già approvato e subito prima del primo invio; durante la domanda
-		// la chat risulta già in corso e si può interrompere.
-		this._setStreamState(threadId, { isRunning: 'idle', interrupt: idleInterruptor })
-		const cliWriteFolder = await this._askCliWritePermission(threadId, modelSelection, chatMode, isStillValid)
-		// interrotta o superata: si esce senza toccare lo stato, che ora appartiene a chi ha interrotto o alla nuova esecuzione
-		if (!isStillValid()) return
 		this._setStreamState(threadId, { isRunning: 'idle', interrupt: 'not_needed' })  // just decorative, for clarity
 
 
@@ -997,8 +953,6 @@ class ChatThreadService extends Disposable implements IChatThreadService {
 					modelSelectionOptions,
 					overridesOfModel,
 					separateSystemMessage: separateSystemMessage,
-					// la cartella autorizzata viaggia insieme al permesso: la CLI scrive solo lì
-					...(cliWriteFolder !== undefined ? { cliAllowWrite: true, workspaceFolder: cliWriteFolder } : {}),
 					onText: ({ fullText, fullReasoning, toolCall, statusText, tokenStats }) => {
 						this._setStreamStateWhileStreaming(threadId, { isRunning: 'LLM', llmInfo: { displayContentSoFar: fullText, reasoningSoFar: fullReasoning, toolCallSoFar: toolCall ?? null, statusSoFar: statusText, tokenStatsSoFar: tokenStats }, interrupt: Promise.resolve(() => { if (llmCancelToken) this._llmMessageService.abort(llmCancelToken) }) })
 					},
@@ -1881,7 +1835,7 @@ We only need to do it for files that were edited since `from`, ie files between 
 
 
 	deleteThread(threadId: string): void {
-		// VOX: una chat in corso si ferma prima di cancellarla, altrimenti l'agente (o una IA in CLI) continuerebbe
+		// VOX: una chat in corso si ferma prima di cancellarla, altrimenti l'agente continuerebbe
 		// a lavorare senza più una chat da cui fermarlo
 		if (this.streamState[threadId]?.isRunning) {
 			this.abortRunning(threadId).catch(e => console.error('Vox: stopping the deleted chat failed', e))

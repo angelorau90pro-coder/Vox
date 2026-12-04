@@ -105,9 +105,6 @@ const dynamicSources = {
 		return [...values, ...extra];
 	},
 	'browser/react/src/vox-settings-tsx/Settings.tsx t(approvalType)': () => dynamicSources['browser/react/src/sidebar-tsx/SidebarChat.tsx t(approvalType)'](),
-	// schede della prima configurazione
-	'browser/react/src/vox-onboarding/VoxOnboarding.tsx t(tab)': () => quotedValues(sourceOf('browser/react/src/vox-onboarding/VoxOnboarding.tsx').match(/const tabNames = \[[^\]]*\]/)[0]),
-	'browser/react/src/vox-onboarding/VoxOnboarding.tsx t(currentTab)': () => dynamicSources['browser/react/src/vox-onboarding/VoxOnboarding.tsx t(tab)'](),
 	// importazione ed esportazione di impostazioni e chat
 	'browser/react/src/vox-settings-tsx/Settings.tsx t(kind)': () => quotedValues(sourceOf('browser/react/src/vox-settings-tsx/Settings.tsx').match(/const onDownload = \(kind: ([^)]*)\)/)[1]),
 	// livello di ragionamento scelto dal cursore (OpenAI: low, medium, high), con l'iniziale maiuscola

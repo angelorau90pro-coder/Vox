@@ -5,11 +5,11 @@
 
 import { t } from '../../../../common/voxI18n.js';
 import React, { useCallback, useEffect, useMemo, useState, useRef } from 'react'; // Added useRef import just in case it was missed, though likely already present
-import { splitCliAgentModel, ProviderName, SettingName, displayInfoOfSettingName, providerNames, VoxStatefulModelInfo, customSettingNamesOfProvider, RefreshableProviderName, refreshableProviderNames, displayInfoOfProviderName, GlobalSettingName, featureNames, displayInfoOfFeatureName, isProviderNameDisabled, FeatureName, subTextMdOfProviderName } from '../../../../common/voxSettingsTypes.js'
+import { ProviderName, SettingName, displayInfoOfSettingName, providerNames, VoxStatefulModelInfo, customSettingNamesOfProvider, RefreshableProviderName, refreshableProviderNames, displayInfoOfProviderName, GlobalSettingName, featureNames, displayInfoOfFeatureName, isProviderNameDisabled, FeatureName, subTextMdOfProviderName } from '../../../../common/voxSettingsTypes.js'
 import ErrorBoundary from '../sidebar-tsx/ErrorBoundary.js'
 import { VoxButtonBgDarken, VoxCustomDropdownBox, VoxInputBox2, VoxSimpleInputBox, VoxSwitch } from '../util/inputs.js'
 import { useAccessor, useIsDark, useRefreshModelListener, useRefreshModelState, useSettingsState } from '../util/services.js'
-import { X, RefreshCw, Loader2, Check, Asterisk, Plus, Boxes, Cpu, SquareTerminal, SlidersHorizontal, Settings2, Plug, LayoutList, Sparkles } from 'lucide-react'
+import { X, RefreshCw, Loader2, Check, Asterisk, Plus, Boxes, Cpu, SlidersHorizontal, Settings2, Plug, LayoutList, Sparkles } from 'lucide-react'
 import { URI } from '../../../../../../../base/common/uri.js'
 import { ModelDropdown } from './ModelDropdown.js'
 import { isVoxLocalConfigured } from '../../../../common/voxSettingsService.js'
@@ -25,7 +25,6 @@ import { LocalModelLibrary } from './LocalModelLibrary.js';
 type Tab =
 	| 'models'
 	| 'localProviders'
-	| 'providers'
 	| 'featureOptions'
 	| 'mcp'
 	| 'general'
@@ -672,43 +671,6 @@ const ProviderSetting = ({ providerName, settingName, subTextMd }: { providerNam
 	</ErrorBoundary>
 }
 
-export const CliAgentDiscovery = ({ autoDetect = false, onDetected }: { autoDetect?: boolean, onDetected?: (agents: string[]) => void }) => {
-	const accessor = useAccessor()
-	const llmMessageService = accessor.get('ILLMMessageService')
-	const settingsService = accessor.get('IVoxSettingsService')
-	const [installed, setInstalled] = useState<string[] | null>(null)
-	const [busy, setBusy] = useState(false)
-	const [error, setError] = useState('')
-	const discover = async () => {
-		setBusy(true)
-		setError('')
-		onDetected?.([])
-		try {
-			const found = await llmMessageService.cliAgentList()
-			const current = settingsService.state.settingsOfProvider.cliAgent.models
-			const models = current.map(model => model.type !== 'custom' ? { ...model, isHidden: !found.includes(splitCliAgentModel(model.modelName).agent) } : model)
-			for (const agent of found) {
-				if (!models.some(model => model.modelName === agent)) models.push({ modelName: agent, type: 'autodetected', isHidden: false })
-			}
-			await settingsService.setSettingOfProvider('cliAgent', 'models', models)
-			setInstalled(found)
-			onDetected?.(found)
-		} catch {
-			setError(t("Could not detect installed CLIs."))
-		} finally {
-			setBusy(false)
-		}
-	}
-	useEffect(() => {
-		if (autoDetect) void discover()
-	}, [])
-	return <div className='px-2 mb-4'>
-		<VoxButtonBgDarken disabled={busy} onClick={discover}>{busy ? t("Searching...") : t("Detect installed CLIs")}</VoxButtonBgDarken>
-		{installed !== null && <div className='text-vox-fg-3 mt-2'>{installed.length ? t("Installed CLIs:") + " " + installed.join(', ') : t("No CLIs found. Specify the command path and try again.")}</div>}
-		{error && <div role='alert' className='mt-2'>{error}</div>}
-	</div>
-}
-
 export const SettingsForProvider = ({ providerName, showProviderTitle, showProviderSuggestions, showLocalModelLibrary }: { providerName: ProviderName, showProviderTitle: boolean, showProviderSuggestions: boolean, showLocalModelLibrary?: boolean }) => {
 	const voxSettingsState = useSettingsState()
 	const refreshModelState = useRefreshModelState()
@@ -801,7 +763,6 @@ export const SettingsForProvider = ({ providerName, showProviderTitle, showProvi
 				/>
 			})}
 
-			{providerName === 'cliAgent' && <CliAgentDiscovery />}
 			{/* la libreria dei modelli (scarico e rimozione) sta solo nelle Impostazioni, non nel primo avvio */}
 			{libraryShown && <LocalModelLibrary detection={{
 				detectionError: voxLocalError,
@@ -815,7 +776,7 @@ export const SettingsForProvider = ({ providerName, showProviderTitle, showProvi
 			{/* voxLocal: ricerca finita senza cartella né modelli: le IA locali non ci sono, non è un errore.
 			    Con la libreria lo dice la libreria */}
 			{!libraryShown && voxLocalNotConfigured ?
-				<div role='status' className='px-3 py-1 text-vox-fg-3 text-sm'>{t("Local AI is not configured: no ia-locali folder was found. You can use the CLI AI in the meantime, or set it up as described below.")}</div>
+				<div role='status' className='px-3 py-1 text-vox-fg-3 text-sm'>{t("Local AI is not configured: no ia-locali folder was found. Set it up as described below.")}</div>
 				: null}
 			{providerName === 'voxLocal' && <VoxLocalSetupInstructions />}
 			{/* i modelli delle IA locali vengono da modelli.json: non si aggiungono dalla sezione Modelli */}
@@ -1100,7 +1061,6 @@ export const Settings = () => {
 	const navItems: { tab: Tab; label: string; Icon: React.ComponentType<{ size?: number, className?: string }> }[] = [
 		{ tab: 'models', label: t("Models"), Icon: Boxes },
 		{ tab: 'localProviders', label: t("Local AI"), Icon: Cpu },
-		{ tab: 'providers', label: t("CLI AI"), Icon: SquareTerminal },
 		{ tab: 'featureOptions', label: t("Feature Options"), Icon: SlidersHorizontal },
 		{ tab: 'general', label: t("General"), Icon: Settings2 },
 		{ tab: 'mcp', label: 'MCP', Icon: Plug },
@@ -1266,16 +1226,6 @@ export const Settings = () => {
 									<h3 className='text-[13px] text-vox-fg-3 mb-4'>{t("Vox runs the models in its local AI folder on this PC: nothing leaves your computer.")}</h3>
 
 									<VoxProviderSettings providerNames={['voxLocal']} />
-								</ErrorBoundary>
-							</div>
-
-							{/* CLI AI section */}
-							<div className={shouldShowTab('providers') ? `` : 'hidden'}>
-								<ErrorBoundary>
-									<h2 className='text-[18px] font-semibold tracking-tight text-vox-fg-1 mb-1'>{t("CLI AI")}</h2>
-									<h3 className='text-[13px] text-vox-fg-3 mb-4'>{t("Vox can use the AI command-line tools installed and signed in on this PC.")}</h3>
-
-									<VoxProviderSettings providerNames={['cliAgent']} />
 								</ErrorBoundary>
 							</div>
 

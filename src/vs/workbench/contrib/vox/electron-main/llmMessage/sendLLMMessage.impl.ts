@@ -11,11 +11,10 @@ import { Agent } from 'undici';
 /* eslint-enable */
 
 import { LLMChatMessage, LLMFIMMessage, ModelListParams, OnError, OnFinalMessage, OnText, RawToolCallObj, RawToolParamsObj, VoxLocalModelResponse } from '../../common/sendLLMMessageTypes.js';
-import { splitCliAgentModel, ChatMode, ModelSelectionOptions, OverridesOfModel, ProviderName, SettingsOfProvider } from '../../common/voxSettingsTypes.js';
+import { ChatMode, ModelSelectionOptions, OverridesOfModel, ProviderName, SettingsOfProvider } from '../../common/voxSettingsTypes.js';
 import { getSendableReasoningInfo, getModelCapabilities, getProviderCapabilities, setVoxLocalContextWindows } from '../../common/modelCapabilities.js';
 import { extractReasoningWrapper, extractXMLToolsWrapper } from './extractGrammar.js';
 import { availableTools, InternalToolInfo, openAICompatibleToolOf } from '../../common/prompt/prompts.js';
-import { runCliAgent, isCliAgentName } from './cliAgents.js';
 import { localModelManager, LOCAL_MODELS_NOT_CONFIGURED } from './localModels.js';
 import { requestVoxLocalFIM } from './voxLocalFIM.js';
 import { isLoopbackURL, withoutRedirects } from './providerGuard.js';
@@ -24,8 +23,6 @@ import { parseToolParamsLenient } from '../../common/toolParamsParse.js';
 import { createTokenStatsTracker } from './tokenStats.js';
 
 type InternalCommonMessageParams = {
-	workspaceFolder?: string;
-	cliAllowWrite?: boolean; // senza questo permesso le IA in CLI lavorano in sola lettura
 	onText: OnText;
 	onFinalMessage: OnFinalMessage;
 	onError: OnError;
@@ -278,36 +275,6 @@ type CallFnOfProvider = {
 	}
 }
 
-const sendCliChat = async (params: SendChatParams_Internal): Promise<void> => {
-	const { modelName, settingsOfProvider, messages, separateSystemMessage, chatMode, workspaceFolder, cliAllowWrite, onText, onFinalMessage, onError, _setAborter } = params;
-	const { agent, subModel } = splitCliAgentModel(modelName);
-	const model = modelName.includes(':') ? subModel : undefined;
-	if (!isCliAgentName(agent) || model === '') { onError({ message: t("Select a CLI AI using ia or ia:model."), fullError: null, noRetry: true }); return; }
-	const controller = new AbortController();
-	_setAborter(() => controller.abort());
-	try {
-		// Conserva ordine e ruoli, escludendo i metadati di ragionamento e le chiamate agli strumenti.
-		const prompt = [separateSystemMessage ? 'system:\n' + separateSystemMessage : '', ...messages.map(message => {
-			const content: unknown = message.content;
-			const text = typeof content === 'string' ? content : Array.isArray(content) ? content.map(part => part && typeof part === 'object' ? 'text' in part ? part.text : 'type' in part && part.type === 'tool_result' ? part.content : '' : '').join('\n') : '';
-			return message.role + ':\n' + (message.role === 'assistant' && !text.trim() ? '(risposta vuota)' : text);
-		})].filter(Boolean).join('\n\n');
-		const settings = settingsOfProvider.cliAgent;
-		// Un valore salvato male non deve dare un errore incomprensibile: un testo vuoto, un valore mancante o di un
-		// altro tipo valgono 600; un testo che non è un numero diventa NaN e viene rifiutato da `runCliAgent` con un
-		// messaggio chiaro.
-		const savedTimeout: unknown = settings.timeoutSeconds;
-		const timeoutText = typeof savedTimeout === 'string' ? savedTimeout.trim() : typeof savedTimeout === 'number' ? String(savedTimeout) : '';
-		const timeoutSeconds = timeoutText ? Number(timeoutText) : 600;
-		const fullText = await runCliAgent({ agent, model, prompt, cwd: workspaceFolder, write: chatMode === 'agent' && cliAllowWrite === true, command: settings[`${agent}Command`], timeoutMs: timeoutSeconds * 1000, signal: controller.signal, onText: fullText => onText({ fullText, fullReasoning: '' }) });
-		onFinalMessage({ fullText, fullReasoning: '' });
-	} catch (error) {
-		// Un errore di una CLI non si riprova da solo: comando mancante, accesso da fare, impostazione sbagliata e tempo
-		// scaduto si ripetono uguali, e ogni tentativo consuma tempo e quota dell'abbonamento.
-		if (!controller.signal.aborted) onError({ message: error instanceof Error ? error.message : t("CLI error."), fullError: null, noRetry: true });
-	}
-};
-
 // ------------ IA LOCALI DI VOX ------------
 
 // Elenca i modelli da chat e di completamento del manifesto (nessun server serve): finestra di contesto, uso e
@@ -433,9 +400,8 @@ const sendVoxLocalFIM = async ({ messages: { prefix, suffix, stopTokens }, model
 	}
 }
 
-// Vox ha solo questi due motori: le IA locali (llama-server su questo PC) e le IA in CLI installate.
+// Vox ha un solo motore: le IA locali (llama-server su questo PC).
 // Non c'è nessun altro percorso verso un servizio di IA: aggiungerne uno qui è una scelta da discutere, non un dettaglio.
 export const sendLLMMessageToProviderImplementation = {
 	voxLocal: { sendChat: sendVoxLocalChat, sendFIM: sendVoxLocalFIM, list: voxLocalList },
-	cliAgent: { sendChat: sendCliChat, sendFIM: null, list: null },
 } satisfies CallFnOfProvider

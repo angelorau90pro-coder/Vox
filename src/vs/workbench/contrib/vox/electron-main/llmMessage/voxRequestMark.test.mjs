@@ -85,8 +85,8 @@ test('strumenti nativi: la domanda è un messaggio intero e porta il segno', () 
 	assert.deepEqual(marked(result.messages), [[3, 'domanda attuale'.length]]);
 });
 
-test('le IA in CLI non ricevono il segno', () => {
-	for (const providerName of ['cliAgent']) {
+test('un fornitore diverso dalle IA locali (dati vecchi) non riceve il segno', () => {
+	for (const providerName of ['ollama']) {
 		const result = prepare({ ...options({ providerName }), messages: [{ role: 'user', content: 'a' }, { role: 'assistant', content: 'b' }, { role: 'user', content: 'c' }] });
 		assert.deepEqual(marked(result.messages), [], providerName);
 	}

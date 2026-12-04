@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { loadCliAgents, loadI18n } from './voxI18n.fixture.mjs';
+import { loadI18n } from './voxI18n.fixture.mjs';
 
 test('dizionario senza chiavi vuote e con gli stessi segnaposto', () => {
 	const { it } = loadI18n('it');
@@ -33,10 +33,3 @@ test('altre lingue usano sempre il testo inglese', () => {
 	}
 });
 
-test('la traduzione della diagnostica CLI conserva l’oscuramento', async () => {
-	const { describeCliFailure } = await loadCliAgents();
-	const message = describeCliFailure('codex', 'Error: quota reached. Authorization: Bearer abc123SEGRETO token=ghp_ABCDEFGHIJKL1234');
-	assert.match(message, /quota reached/);
-	assert.match(message, /oscurato/);
-	assert.doesNotMatch(message, /abc123SEGRETO|ghp_ABCDEFGHIJKL1234/);
-});

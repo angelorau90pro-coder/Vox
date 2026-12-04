@@ -14,15 +14,11 @@ type UnionOfKeys<T> = T extends T ? keyof T : never;
 
 
 
-export const splitCliAgentModel = (modelName: string) => {
-	const colon = modelName.indexOf(':')
-	return { agent: colon < 0 ? modelName : modelName.slice(0, colon), subModel: colon < 0 ? '' : modelName.slice(colon + 1) }
-}
 
 export type ProviderName = keyof typeof defaultProviderSettings
 export const providerNames = Object.keys(defaultProviderSettings) as ProviderName[]
 
-// Vox usa solo questi due fornitori: le IA locali (llama.cpp, cartella `ia-locali`) e le IA in CLI installate.
+// Vox usa un solo fornitore: le IA locali (llama.cpp, cartella `ia-locali`).
 // I fornitori delle versioni precedenti sono in `removedProviders.ts`, che serve solo a ripulire i dati salvati.
 export const localProviderNames = ['voxLocal'] satisfies ProviderName[]
 
@@ -67,7 +63,6 @@ type DisplayInfoForProviderName = {
 
 export const displayInfoOfProviderName = (providerName: ProviderName): DisplayInfoForProviderName => {
 	if (providerName === 'voxLocal') return { title: t("Vox local AI") }
-	if (providerName === 'cliAgent') return { title: t("CLI AI") }
 
 	throw new Error(`descOfProviderName: Unknown provider name: "${providerName}"`)
 }
@@ -75,7 +70,6 @@ export const displayInfoOfProviderName = (providerName: ProviderName): DisplayIn
 export const subTextMdOfProviderName = (providerName: ProviderName): string => {
 
 	if (providerName === 'voxLocal') return t("The models in Vox's local AI folder (`ia-locali`, described in `modelli.json`) run on this PC: Vox starts the chosen model when you use it (one at a time on each port) and closes it when you quit. Leave the folder empty to find it automatically: the folder found is then saved here.")
-	if (providerName === 'cliAgent') return t("Use installed and authenticated CLIs. Model: `<ia>` or `<ia>:<model>`. Chat and Gather are read-only; Agent can modify the workspace only after you allow it.")
 
 	throw new Error(`subTextMdOfProviderName: Unknown provider name: "${providerName}"`)
 }
@@ -86,8 +80,6 @@ type DisplayInfo = {
 	isPasswordField?: boolean;
 }
 export const displayInfoOfSettingName = (providerName: ProviderName, settingName: SettingName): DisplayInfo => {
-	if (settingName.endsWith('Command')) return { title: t("Command path for {0} (optional)", settingName.slice(0, -7)), placeholder: settingName.slice(0, -7) }
-	if (settingName === 'timeoutSeconds') return { title: t("Timeout (seconds)"), placeholder: '600' }
 	if (settingName === 'folder') return { title: t("Local AI folder (optional)"), placeholder: t("automatic: ia-locali next to Vox, in .vox in your user folder or in X:\\Vox") }
 	if (settingName === '_didFillInProviderSettings') {
 		return {
@@ -108,14 +100,6 @@ export const displayInfoOfSettingName = (providerName: ProviderName, settingName
 
 const defaultCustomSettings: Record<CustomSettingName, undefined> = {
 	folder: undefined, // voxLocal
-	codexCommand: undefined,
-	agyCommand: undefined,
-	devinCommand: undefined,
-	copilotCommand: undefined,
-	opencodeCommand: undefined,
-	kimiCommand: undefined,
-	altraCommand: undefined,
-	timeoutSeconds: undefined,
 }
 
 
@@ -135,12 +119,6 @@ export const defaultSettingsOfProvider: SettingsOfProvider = {
 		...defaultCustomSettings,
 		...defaultProviderSettings.voxLocal,
 		...modelInfoOfDefaultModelNames(defaultModelsOfProvider.voxLocal),
-		_didFillInProviderSettings: undefined,
-	},
-	cliAgent: {
-		...defaultCustomSettings,
-		...defaultProviderSettings.cliAgent,
-		...modelInfoOfDefaultModelNames(defaultModelsOfProvider.cliAgent),
 		_didFillInProviderSettings: undefined,
 	},
 }

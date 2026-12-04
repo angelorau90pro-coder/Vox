@@ -14,7 +14,7 @@ import { IVoxSettingsService } from '../common/voxSettingsService.js';
 import { displayInfoOfFeatureName, displayInfoOfProviderName, FeatureName, featureNames, ProviderName, providerNames } from '../common/voxSettingsTypes.js';
 import { VOX_OPEN_SETTINGS_ACTION_ID } from './voxSettingsPane.js';
 
-// Dopo l'aggiornamento a una versione che usa solo le IA locali e le IA in CLI, dice una volta all'utente che cosa è
+// Dopo l'aggiornamento a una versione che usa solo le IA locali, dice una volta all'utente che cosa è
 // cambiato nelle sue impostazioni: chiavi API cancellate e modelli sostituiti. L'avviso resta finché non lo chiude.
 export class RemovedProvidersNoticeContribution extends Disposable implements IWorkbenchContribution {
 	static readonly ID = 'workbench.contrib.voxRemovedProvidersNotice';

@@ -31,15 +31,13 @@ const { _modelsWithSwappedInNewModels, _validatedModelState, setAutodetectedMode
 	'featureNames',
 	'modelFilterOfFeatureName',
 	'modelSelectionsEqual',
-	'splitCliAgentModel',
 	`${swapBody}\n${valBody}\n${setBody}\nreturn { _modelsWithSwappedInNewModels, _validatedModelState, setAutodetectedModels: _svc.setAutodetectedModels };`,
 )(
-	['voxLocal', 'cliAgent'],
-	{ voxLocal: { folder: '' }, cliAgent: {} },
+	['voxLocal'],
+	{ voxLocal: { folder: '' } },
 	['Chat'],
 	{ Chat: { filter: () => true } },
 	(a, b) => a.providerName === b.providerName && a.modelName === b.modelName,
-	s => ({ agent: s, subModel: '' }),
 );
 
 test('_modelsWithSwappedInNewModels assegna, aggiorna, rimuove le descrizioni e conserva isHidden', () => {
@@ -97,9 +95,7 @@ test('setAutodetectedModels riscrive le impostazioni quando cambia la descrizion
 			this.state.settingsOfProvider[providerName][settingName] = newVal;
 			writes.push(newVal);
 		},
-		_preferLocalToCliFallback() { rechecks++; },
 	};
-	let rechecks = 0;
 
 	setAutodetectedModels.call(fakeService, 'voxLocal', ['qwen'], { qwen: 'v1' });
 	assert.equal(writes.length, 1);
@@ -120,8 +116,6 @@ test('setAutodetectedModels riscrive le impostazioni quando cambia la descrizion
 	assert.equal(writes.length, 3);
 	setAutodetectedModels.call(fakeService, 'voxLocal', ['qwen'], undefined, true);
 	assert.equal(writes.length, 4);
-	// a ogni rilevamento dei modelli locali si ricontrolla il ripiego verso le CLI, anche se l'elenco non cambia
-	assert.equal(rechecks, 6);
 });
 
 test('_validatedModelState propaga description nelle ModelOption solo se presente', () => {
@@ -136,14 +130,12 @@ test('_validatedModelState propaga description nelle ModelOption solo se present
 					{ modelName: 'nudo', type: 'autodetected', isHidden: false },
 				],
 			},
-			cliAgent: { _didFillInProviderSettings: true, models: [] },
 		},
 		modelSelectionOfFeature: { Chat: null },
 		globalSettings: { chatMode: 'normal' },
 		optionsOfModelSelection: { Chat: {} },
-		overridesOfModel: { voxLocal: {}, cliAgent: {} },
+		overridesOfModel: { voxLocal: {} },
 		mcpUserStateOfName: {},
-		lastModelOfCliAgent: {},
 	});
 
 	assert.deepEqual(validated._modelOptions, [

@@ -10,7 +10,6 @@ import { t } from '../common/voxI18n.js';
 import { IServerChannel } from '../../../../base/parts/ipc/common/ipc.js';
 import { Emitter, Event } from '../../../../base/common/event.js';
 import { EventLLMMessageOnTextParams, EventLLMMessageOnErrorParams, EventLLMMessageOnFinalMessageParams, MainSendLLMMessageParams, AbortRef, SendLLMMessageParams, MainLLMMessageAbortParams, ModelListParams, EventModelListOnSuccessParams, EventModelListOnErrorParams, VoxLocalModelResponse, MainModelListParams, } from '../common/sendLLMMessageTypes.js';
-import { listCliAgentModels, listCliAgents } from './llmMessage/cliAgents.js';
 import { sendLLMMessage } from './llmMessage/sendLLMMessage.js'
 import { sendLLMMessageToProviderImplementation } from './llmMessage/sendLLMMessage.impl.js';
 
@@ -52,9 +51,6 @@ export class LLMMessageChannel implements IServerChannel {
 
 	// browser uses this to call (see this.channel.call() in llmMessageService.ts for all usages)
 	async call(_: unknown, command: string, params: any): Promise<any> {
-		if (command === 'cliAgentList') return listCliAgents(params);
-		// Dal renderer arriva solo il nome dell'IA, mai la cartella da leggere.
-		if (command === 'cliAgentModels') return listCliAgentModels(typeof params?.agent === 'string' ? params.agent : '');
 		try {
 			if (command === 'sendLLMMessage') {
 				this._callSendLLMMessage(params)
@@ -109,7 +105,7 @@ export class LLMMessageChannel implements IServerChannel {
 		const { requestId } = params;
 		if (!(requestId in this._infoOfRunningRequest)) return
 		const { abortRef } = this._infoOfRunningRequest[requestId]
-		// L'aborter viene registrato prima del primo await: non attendere la fine della CLI.
+		// L'aborter viene registrato prima del primo await: l'annullo non aspetta la fine della richiesta.
 		abortRef?.current?.()
 		delete this._infoOfRunningRequest[requestId]
 	}

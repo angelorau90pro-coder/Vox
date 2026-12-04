@@ -46,7 +46,7 @@ const useChatDraft = (threadId: string) => {
 
 // `error`: la misura non è riuscita (non resta in memoria: si riprova alla prossima modifica degli ingressi)
 type MeasureResult = Awaited<ReturnType<IConvertToLLMMessageService['measureChatContext']>> | { kind: 'error' }
-export type ChatContextMeasure = { kind: 'cli' } | { kind: 'error' } | { kind: 'local', usage: ContextUsage, lastCount: LastEngineCount | null }
+export type ChatContextMeasure = { kind: 'error' } | { kind: 'local', usage: ContextUsage, lastCount: LastEngineCount | null }
 
 // Una misura per firma degli ingressi: la riga e la pagina chiedono la stessa cosa e ricevono la stessa promessa,
 // quindi un calcolo solo e gli stessi numeri. Le premesse che non si leggono dagli ingressi (regole, MCP, editor)
@@ -142,7 +142,7 @@ const useChatContextMeasure = ({ threadId, messages, selections, draft, enabled 
 	const lastCount = useMemo(() => lastEngineCountOf(messages), [messages])
 	const result = measured?.threadId === threadId && measured.settingsKey === settingsKey ? measured.result : null
 	if (!result) return null
-	if (result.kind === 'cli' || result.kind === 'error') return { kind: result.kind }
+	if (result.kind === 'error') return { kind: result.kind }
 	return { kind: 'local', usage: contextUsageOf(result.measures, calibrationOfLast(lastCount, modelSelection?.modelName)), lastCount }
 }
 
@@ -209,9 +209,6 @@ export const ContextUsageLine = ({ threadId, messages: allMessages, selections }
 	// una misura non riuscita: nella chat niente riga (i dettagli lo dicono)
 	if (!hasConversation || !measure || measure.kind === 'error') return null
 
-	if (measure.kind === 'cli') return <div className='mx-2 mb-1.5 px-2.5 text-[11px] text-vox-fg-4 select-none' data-vox-context-usage='cli'>
-		{t("Context: managed by the CLI AI")}
-	</div>
 
 	const { usage, lastCount } = measure
 	const summary = summaryOf(usage)
@@ -276,7 +273,6 @@ const ChatContextPageBody = () => {
 	else if (!hasConversation) body = card(t("Write a message in the chat: here you will see how much of the model's context window the next request takes."))
 	else if (!measure) body = card(<span className='text-vox-fg-3'>{t("Measuring…")}</span>)
 	else if (measure.kind === 'error') body = <div role='status' data-vox-context-page='error'>{card(t("Vox could not measure the context: it will try again at the next change to the conversation, the attachments or the project rules."))}</div>
-	else if (measure.kind === 'cli') body = <div data-vox-context-page='cli'>{card(t("CLI AIs manage their own context: Vox does not know how much of it they use and does not shorten the conversation for them."))}</div>
 	else {
 		const { usage, lastCount } = measure
 		const known = hasBudget(usage)

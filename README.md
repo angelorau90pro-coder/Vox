@@ -2,7 +2,7 @@
 
 Vox è un ambiente di sviluppo con l'intelligenza artificiale integrata, basato su Visual Studio Code 1.99.3. Si usa come un normale editor. In più ha una chat che legge e modifica il codice del progetto, la modifica rapida del codice selezionato e il completamento automatico.
 
-L'IA di Vox gira sul PC, con modelli locali, oppure passa dagli agenti da riga di comando che l'utente ha già installato. Vox non ha fornitori in cloud da configurare con una chiave API.
+L'IA di Vox gira sul PC, con modelli locali. Vox non ha fornitori in cloud da configurare con una chiave API e non passa da altri programmi di IA.
 
 **Versione attuale: 1.0.0** (vedi [CHANGELOG.md](CHANGELOG.md)).
 
@@ -13,7 +13,7 @@ L'IA di Vox gira sul PC, con modelli locali, oppure passa dagli agenti da riga d
   - raccolta di informazioni, che legge il progetto senza cambiarlo;
   - agente, che usa gli strumenti: legge e scrive i file, usa il terminale e cerca nel progetto.
 
-  Ogni messaggio ha un punto di ripristino: si può tornare indietro e rimettere com'erano i file che l'agente ha cambiato con `edit_file` e `rewrite_file`. I file creati o cancellati dall'agente, e quelli cambiati dal terminale o da un'IA in CLI, restano come sono. Una riga sopra la casella dei messaggi dice quanta parte della finestra di contesto del modello occupa la richiesta; un clic apre il dettaglio.
+  Ogni messaggio ha un punto di ripristino: si può tornare indietro e rimettere com'erano i file che l'agente ha cambiato con `edit_file` e `rewrite_file`. I file creati o cancellati dall'agente, e quelli cambiati dal terminale, restano come sono. Una riga sopra la casella dei messaggi dice quanta parte della finestra di contesto del modello occupa la richiesta; un clic apre il dettaglio.
 - **Modifica rapida** (Ctrl+K) del codice selezionato, con la revisione delle modifiche proposte: si accettano o si rifiutano una per una, o per file intero.
 - **Completamento automatico** con un modello locale.
 - **Messaggi di commit** proposti dall'IA nel controllo del codice sorgente.
@@ -21,9 +21,7 @@ L'IA di Vox gira sul PC, con modelli locali, oppure passa dagli agenti da riga d
 - **Server MCP** aggiunti dall'utente, i cui strumenti l'agente può usare.
 - **Interfaccia in italiano**, compresi i testi di Vox e il pacchetto della lingua di VS Code.
 
-## I due motori dell'IA
-
-### IA locali
+## IA locali
 
 Modelli GGUF eseguiti sul PC con [llama.cpp](https://github.com/ggml-org/llama.cpp). Le richieste restano sul PC: Vox parla con i modelli solo su `127.0.0.1` e non segue i reindirizzamenti.
 
@@ -74,25 +72,11 @@ La **libreria dei modelli**, nelle Impostazioni di Vox, fa queste cose:
 - li toglie, mettendo i file nel Cestino;
 - ne scarica di nuovi da Hugging Face, dall'elenco consigliato, da un indirizzo incollato o dalla ricerca. Ogni file scaricato si controlla con la dimensione e, quando è noto, con lo SHA-256.
 
-### IA in CLI
-
-Vox può usare come motore della chat gli agenti da riga di comando già installati e autenticati sul PC:
-
-- Codex;
-- Altra;
-- Antigravity;
-- Devin;
-- Copilot;
-- OpenCode;
-- Kimi.
-
-Le richieste passano dalla CLI scelta, che parla con il proprio servizio usando l'accesso dell'utente. In modalità agente la CLI può modificare i file solo nella prima cartella del progetto, e solo dopo il consenso dell'utente; Kimi resta sempre in sola lettura. I dettagli tecnici sono in [CLI_AGENTS.md](src/vs/workbench/contrib/vox/electron-main/llmMessage/CLI_AGENTS.md).
-
 ## Riservatezza
 
 - Vox non invia statistiche d'uso e non cerca aggiornamenti di sé stesso su un server.
 - Come VS Code, Vox calcola all'avvio alcuni identificativi della macchina e li conserva sul PC. Non li usa per statistiche e il programma impacchettato non li manda a nessuno: le richieste della vista Estensioni li aggiungerebbero solo con le statistiche d'uso attive, che Vox non ha. Fa eccezione la finestra di sviluppo (`scripts/code.bat`, `scripts/code.sh`), che come VS Code li aggiunge.
-- Per l'IA, Vox parla solo con i modelli locali su `127.0.0.1` e con le CLI scelte dall'utente, che contattano i loro servizi.
+- Per l'IA, Vox parla solo con i modelli locali su `127.0.0.1`.
 - I server MCP aggiunti dall'utente possono essere remoti: in quel caso ricevono le chiamate agli strumenti che offrono.
 - La libreria dei modelli usa Internet solo quando l'utente scarica o cerca un modello, e solo verso Hugging Face. A Hugging Face arrivano soltanto queste cose, senza conversazioni, codice o impostazioni:
   - l'indirizzo del file da scaricare;
@@ -191,7 +175,7 @@ Per una nuova versione:
 - `src/vs/workbench/contrib/vox/` contiene quasi tutto il codice di Vox:
   - `browser/`: i servizi dell'interfaccia (chat, modifiche, completamento, impostazioni) e la parte React, in `browser/react/`;
   - `common/`: tipi, impostazioni, prompt, localizzazione (`voxI18n.ts`) e servizi condivisi;
-  - `electron-main/`: il processo principale, con le chiamate ai modelli (`llmMessage/`), gli agenti CLI, le IA locali e i server MCP.
+  - `electron-main/`: il processo principale, con le chiamate ai modelli (`llmMessage/`), le IA locali e i server MCP.
 - Il resto di `src/` è Visual Studio Code, con poche modifiche segnate da commenti `// Vox`.
 - `extensions/open-remote-ssh` ed `extensions/open-remote-wsl` sono le connessioni remote.
 - `build/vox-pacchetto/` e `build/vox-icone/` contengono l'adattamento del pacchetto e la generazione delle icone.

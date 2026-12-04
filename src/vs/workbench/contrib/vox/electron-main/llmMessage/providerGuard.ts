@@ -1,7 +1,7 @@
-// Vox invia richieste solo a questi due motori: le IA locali (llama-server su questo PC) e le IA in CLI installate.
+// Vox invia richieste a un solo motore: le IA locali (llama-server su questo PC).
 // Il nome del fornitore arriva dalla finestra insieme alle impostazioni salvate, che possono venire da una versione
 // precedente o da un file importato: qui si controlla prima di fare qualunque altra cosa.
-export const allowedProviderNames = ['voxLocal', 'cliAgent'] as const
+export const allowedProviderNames = ['voxLocal'] as const
 export type AllowedProviderName = typeof allowedProviderNames[number]
 
 export const isAllowedProviderName = (providerName: unknown): providerName is AllowedProviderName =>

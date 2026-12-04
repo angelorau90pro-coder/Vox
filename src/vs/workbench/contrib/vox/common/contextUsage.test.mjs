@@ -257,7 +257,7 @@ test('measureChatContext: stessa preparazione dell\'invio, senza toccare il mess
 	const service_ = service.replace(/\r\n/g, '\n');
 	const measure = bodyOf(service_, "measureChatContext: IConvertToLLMMessageService['measureChatContext'] = async", '\n\t}\n');
 	const send = bodyOf(service_, "prepareLLMChatMessages: IConvertToLLMMessageService['prepareLLMChatMessages'] = async", '\n\t}\n');
-	assert.match(measure, /if \(providerName === 'cliAgent'\) return \{ kind: 'cli' \}/);
+	assert.doesNotMatch(measure, /cliAgent|kind: 'cli'/);
 	assert.match(measure, /if \(modelSelection === null\) return null/);
 	assert.doesNotMatch(measure, /_generateChatMessagesSystemMessage|_latestSystemMessageRequest|_systemMessageMemo/);
 	assert.match(measure, /disableSystemMessage \? '' : await this\._systemMessageForDisplay\(chatMode, specialToolFormat, providerName, threadId\)/);
@@ -401,7 +401,7 @@ test('bozza condivisa: legata alla sua conversazione, avvisa solo quando cambia'
 test('misure condivise: una promessa per firma, errori non trattenuti, cache limitata', async () => {
 	const { measureOnce, measureCache, MEASURE_CACHE_SIZE } = loadPlain();
 	let runs = 0;
-	const result = { kind: 'cli' };
+	const result = { kind: 'local' };
 	const first = measureOnce('k1', async () => { runs++; return result; });
 	const second = measureOnce('k1', async () => { runs++; return result; });
 	assert.equal(first, second, 'la riga e la pagina ricevono la stessa promessa');
@@ -462,8 +462,8 @@ test('chat: una riga compatta sopra la casella, che apre i dettagli al centro', 
 	assert.match(line, /const hasConversation = hasConversationIn\(messages\)\n\tconst measure = useChatContextMeasure\(\{ threadId, messages, selections, draft, enabled: hasConversation \}\)\n\t\/\/[^\n]*\n\tif \(!hasConversation \|\| !measure \|\| measure\.kind === 'error'\) return null/);
 	// una misura non riuscita: la pagina lo dice (non resta su «Misura in corso…»); il gancio la passa così com'è
 	assert.match(page, /else if \(measure\.kind === 'error'\) body = <div role='status' data-vox-context-page='error'>\{card\(t\("Vox could not measure the context: /);
-	assert.match(measureHook, /if \(result\.kind === 'cli' \|\| result\.kind === 'error'\) return \{ kind: result\.kind \}/);
-	assert.match(line, /if \(measure\.kind === 'cli'\) return <div[^>]*>\n\t\t\{t\("Context: managed by the CLI AI"\)\}/);
+	assert.match(measureHook, /if \(result\.kind === 'error'\) return \{ kind: result\.kind \}/);
+	assert.doesNotMatch(line + page, /kind === 'cli'/);
 	assert.match(line, /onClick=\{\(\) => \{ commandService\.executeCommand\(VOX_OPEN_CHAT_CONTEXT_ACTION_ID\) \}\}/);
 	assert.match(line, /aria-label=\{t\("Context: \{0\}\. Open the details in the editor area", summary\)\}/);
 	// nella chat niente dettagli che si aprono sopra la conversazione
@@ -485,11 +485,11 @@ test('barra accessibile e colorata, avvisi annunciati, pagina centrale con tutte
 	const outsideClassNames = ui.replace(/className=(\{`[^`]*`\}|'[^']*'|"[^"]*")/g, '');
 	assert.doesNotMatch(outsideClassNames, /'(bg|text|border)-vox-/);
 	assert.match(ui, /lastCount\?\.shortened \?/);
-	// la pagina: tutti gli avvisi, tutte le voci con la loro quota, i casi senza modello, senza conversazione e CLI
+	// la pagina: tutti gli avvisi, tutte le voci con la loro quota, i casi senza modello e senza conversazione
 	assert.match(page, /<div role='status' className='mt-3 flex flex-col gap-1 text-\[12\.5px\] text-vox-warning'>\n\t\t\t\t\t\{notices\.map\(\(notice, i\) => <span key=\{i\}>\{notice\}<\/span>\)\}/);
 	assert.match(page, /\{usage\.parts\.map\(part => \{/);
 	assert.match(page, /const share = percentOfBudget\(part\.tokens, usage\.promptBudgetTokens\)/);
-	for (const key of ["Choose a model in the chat: here you will see how much of its context window the next request takes.", "Write a message in the chat: here you will see how much of the model's context window the next request takes.", "CLI AIs manage their own context: Vox does not know how much of it they use and does not shorten the conversation for them."])
+	for (const key of ["Choose a model in the chat: here you will see how much of its context window the next request takes.", "Write a message in the chat: here you will see how much of the model's context window the next request takes."])
 		assert.ok(page.includes(`t(${JSON.stringify(key)})`), key);
 	assert.match(page, /const thread = chatThreadsState\.allThreads\[threadId\]/);
 	assert.match(page, /const draft = useChatDraft\(threadId\)/);
