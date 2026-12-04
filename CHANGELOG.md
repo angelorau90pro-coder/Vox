@@ -6,7 +6,7 @@ Tutte le modifiche importanti di Vox sono annotate qui. Il formato segue [Keep a
 
 ### Tolto
 
-- Le IA in CLI (Codex, Altra, Antigravity, Devin, Copilot, OpenCode e Kimi) non sono più un motore della chat: Vox usa solo le IA locali. Sono spariti la sezione «IA in CLI» delle Impostazioni, la scheda del primo avvio e la scelta del modello della CLI nella chat; Vox non avvia più quei programmi.
+- Le IA in CLI (Codex, Antigravity, Devin, Copilot, OpenCode, Kimi e le altre) non sono più un motore della chat: Vox usa solo le IA locali. Sono spariti la sezione «IA in CLI» delle Impostazioni, la scheda del primo avvio e la scelta del modello della CLI nella chat; Vox non avvia più quei programmi.
 - Chi aveva scelto una CLI per la chat, la modifica rapida, «Applica» o i messaggi di commit passa al primo modello locale adatto, oppure resta senza modello se le IA locali non sono installate. Un avviso al primo avvio, e dopo l'importazione di un file di impostazioni, dice che cosa è cambiato.
 
 ### Riservatezza
@@ -47,7 +47,7 @@ Prima versione pubblica di Vox, basata su Visual Studio Code 1.99.3. Il reposito
 
 ### IA in CLI
 
-- Gli agenti da riga di comando già installati e autenticati sul PC fanno da motore della chat: Codex, Altra, Antigravity, Devin, Copilot, OpenCode e Kimi.
+- Gli agenti da riga di comando già installati e autenticati sul PC fanno da motore della chat: Codex, Antigravity, Devin, Copilot, OpenCode, Kimi e altri.
 - Vox li avvia senza shell. In modalità agente possono modificare i file solo nella prima cartella del progetto, dopo il consenso dell'utente; Kimi resta sempre in sola lettura.
 
 ### Riservatezza
