@@ -145,7 +145,8 @@ test('servizio principale: rifà il controllo, parte solo a chiusura certa e non
 	// prima di avviare lo script si scrive un esito «non finito», che lo script sostituisce: un mancato avvio non passa in silenzio
 	assert.ok(apply.indexOf("outcome(t('The update did not finish") < apply.indexOf('spawn(powershell, args'));
 	// la scadenza copre anche la scrittura dell'esito, e dopo l'avvio della chiusura non parte un secondo aggiornamento
-	assert.match(apply, /const timer = setTimeout\(\(\) => \{ this\.logService\.warn\([^)]*\); resolve\(\) \}, LAUNCH_TIMEOUT\)/);
+	assert.match(apply, /const timer = setTimeout\(\(\) => \{ settled = true; this\.logService\.warn\([^)]*\); resolve\(\) \}, LAUNCH_TIMEOUT\)/);
+	assert.match(apply, /\.then\(\(\) => \{\s+\/\/[^\n]*\n\s+if \(settled\) return\s+try \{\s+const child = spawn\(/);
 	assert.match(apply, /quitting = true\s+return \{ ok: true \}/);
 	assert.match(apply, /if \(!quitting\) this\._busy = false/);
 	assert.match(apply, /join\(process\.env\['SystemRoot'\] \|\| 'C:\\\\Windows', 'System32', 'WindowsPowerShell', 'v1\.0', 'powershell\.exe'\)/);
@@ -191,7 +192,7 @@ const exists = file => fs.stat(file).then(() => true, () => false);
 async function portable(t) {
 	// nome con spazio, parentesi, apice e altri segni ammessi da Windows: i percorsi passano come parametri e non devono dare problemi
 	const root = await fs.mkdtemp(join(tmpdir(), "vox agg (prova) d'oggi & 100% $x [1],=~#@-"));
-	t.after(() => fs.rm(root, { recursive: true, force: true }));
+	t.after(() => fs.rm(root, { recursive: true, force: true, maxRetries: 20, retryDelay: 250 }));
 	const app = join(root, 'Vox portatile'), work = join(app, 'data', 'vox-update'), source = join(root, 'nuova versione');
 	const write = async (file, text) => { await fs.mkdir(join(file, '..'), { recursive: true }); await fs.writeFile(file, text) };
 	await write(join(app, 'Vox.exe'), 'vecchio');
@@ -350,4 +351,18 @@ test('esito dell\'ultimo aggiornamento: si legge solo un file scritto dallo scri
 	assert.deepEqual(u.parseVoxUpdateOutcome('{"ok":false,"versione":"1.0.1","messaggio":"lo zip non è quello verificato"}'), { ok: false, version: '1.0.1', message: 'lo zip non è quello verificato' });
 	assert.equal(u.parseVoxUpdateOutcome(JSON.stringify({ ok: false, versione: '1.0.1', messaggio: 'x'.repeat(2000) })).message.length, 500);
 	for (const bad of ['', 'x', 'null', '[]', '{"ok":"true","versione":"1.0.1"}', '{"ok":true}', '{"ok":true,"versione":"ultima"}', null, 5]) assert.equal(u.parseVoxUpdateOutcome(bad), null, String(bad));
+});
+
+test('script: a lavoro finito riavvia Vox anche da una cartella con parentesi quadre nel nome', { skip: !windows }, async t => {
+	const p = await portable(t);
+	assert.ok(p.app.includes('[1]'));
+	// un programma vero al posto di Vox.exe: finisce subito da solo
+	await fs.copyFile(join(process.env.SystemRoot || 'C:/Windows', 'System32', 'whoami.exe'), join(p.source, 'Vox.exe'));
+	const sha256 = await p.makeZip();
+	const args = u.voxUpdateScriptArgs(join(p.work, 'aggiorna.ps1'), { appDir: p.app, zipPath: p.zip, workDir: p.work, backupName: '1.0.0-20261205-153000', newVersion: '1.0.1', sha256, pid: 999999 }).filter(a => a !== '-Avvia');
+	const result = spawnSync(powershell, [...args, '-Attesa', '1'], { cwd: p.work, encoding: 'utf8' });
+	assert.equal(result.status, 0, result.stderr + result.stdout);
+	const log = await p.log();
+	assert.match(log, /Vox riavviato/);
+	assert.doesNotMatch(log, /ERRORE/);
 });

@@ -222,10 +222,10 @@ if ($Avvia) {
 	# Vox come processo staccato (senza console) non esegue lo script.
 	try {
 		# i valori entrano in una riga di comando: si accettano solo quelli che non possono spezzarla
-		foreach ($value in $PSCommandPath, $App, $Zip, $Work) { if ($value -notmatch '^[A-Za-z]:\\[^"\r\n\0]*[^"\r\n\0\\]$') { throw "percorso non valido: $value" } }
-		if ($Old -notmatch '^\d+\.\d+\.\d+-\d{8}-\d{6}$') { throw "nome della cartella di riserva non valido: $Old" }
-		if ($Version -notmatch '^\d+\.\d+\.\d+$') { throw "versione non valida: $Version" }
-		if ($Sha256 -notmatch '^[0-9a-fA-F]{64}$') { throw 'impronta non valida' }
+		foreach ($value in $PSCommandPath, $App, $Zip, $Work) { if ($value -notmatch '^[A-Za-z]:\\[^"\r\n\0]*[^"\r\n\0\\]\z') { throw "percorso non valido: $value" } }
+		if ($Old -notmatch '^\d+\.\d+\.\d+-\d{8}-\d{6}\z') { throw "nome della cartella di riserva non valido: $Old" }
+		if ($Version -notmatch '^\d+\.\d+\.\d+\z') { throw "versione non valida: $Version" }
+		if ($Sha256 -notmatch '^[0-9a-fA-F]{64}\z') { throw 'impronta non valida' }
 		$list = '-NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File "' + $PSCommandPath + '" -App "' + $App + '" -Zip "' + $Zip + '" -Work "' + $Work + '" -Old ' + $Old + ' -Version ' + $Version + ' -Sha256 ' + $Sha256 + ' -ProcessId ' + $ProcessId + ' -Attesa ' + $Attesa
 		if ($NoRestart) { $list += ' -NoRestart' }
 		# la cartella di lavoro del nuovo processo è quella di PowerShell: Start-Process non trova il programma se la
@@ -325,7 +325,14 @@ $exe = Join-Path $App 'Vox.exe'
 # con un ripristino riuscito a metà Vox non si riavvia: accanto a Vox.exe ci sarebbero file di due versioni
 if ($left.Count -gt 0) { Scrivi 'Vox non viene riavviato: la cartella va rimessa a posto a mano' }
 elseif (-not $NoRestart -and -not $stillOpen) {
-	try { Start-Process -FilePath $exe -WorkingDirectory $App; Scrivi 'Vox riavviato' } catch { Scrivi "ERRORE: Vox non è ripartito: $($_.Exception.Message)" }
+	# con .NET e non con Start-Process, che legge le parentesi quadre nel nome della cartella come caratteri jolly
+	try {
+		$start = New-Object Diagnostics.ProcessStartInfo
+		$start.FileName = $exe
+		$start.WorkingDirectory = $App
+		[void][Diagnostics.Process]::Start($start)
+		Scrivi 'Vox riavviato'
+	} catch { Scrivi "ERRORE: Vox non è ripartito: $($_.Exception.Message)" }
 }
 if ($ok) { exit 0 } else { exit 1 }
 `.replace('KEEP_LIST', keep).replace('BACKUP_FOLDER', VOX_UPDATE_BACKUP_FOLDER).replace('LOG_NAME', VOX_UPDATE_LOG_NAME).replace('OUTCOME_NAME', VOX_UPDATE_OUTCOME_NAME).replace(/\r?\n/g, '\r\n')

@@ -125,11 +125,11 @@ export class VoxUpdateMainService implements IVoxUpdateService {
 			// staccato, senza console, non esegue lo script.
 			listener = Event.once(this.lifecycleMainService.onWillShutdown)(e => e.join('vox-update', new Promise<void>(resolve => {
 				// la scadenza vale per tutto, scrittura dell'esito compresa: la chiusura non resta mai appesa
-				const timer = setTimeout(() => { this.logService.warn('[vox update] lo script non ha risposto in tempo: Vox si chiude lo stesso'); resolve() }, LAUNCH_TIMEOUT)
+				let settled = false
+				const timer = setTimeout(() => { settled = true; this.logService.warn('[vox update] lo script non ha risposto in tempo: Vox si chiude lo stesso'); resolve() }, LAUNCH_TIMEOUT)
 				const done = () => { clearTimeout(timer); resolve() }
 				const outcome = (message: string) => writeFile(join(workDir, VOX_UPDATE_OUTCOME_NAME), JSON.stringify({ ok: false, versione: update.version, messaggio: message }), 'utf8')
 					.catch(error => this.logService.error('[vox update] esito non scritto', error))
-				let settled = false
 				const failed = (problem: string) => {
 					if (settled) return
 					settled = true
@@ -139,6 +139,8 @@ export class VoxUpdateMainService implements IVoxUpdateService {
 				// Prima di tutto un esito «non finito», che lo script sostituisce con quello vero quando ha finito: se
 				// non parte, o viene fermato a metà, al prossimo avvio Vox lo dice invece di tacere.
 				outcome(t('The update did not finish: the script that replaces the files did not start or was stopped')).then(() => {
+					// scaduto il tempo la chiusura è già andata avanti: lo script non si avvia più
+					if (settled) return
 					try {
 						const child = spawn(powershell, args, { cwd: workDir, stdio: 'ignore', windowsHide: true })
 						child.once('error', error => failed(error.message))
