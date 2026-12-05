@@ -140,8 +140,14 @@ test('servizio principale: rifà il controllo, parte solo a chiusura certa e non
 	assert.match(apply, /onWillShutdown\)\(e => e\.join\('vox-update', new Promise<void>\(resolve => \{/);
 	assert.match(apply, /spawn\(powershell, args, \{ cwd: workDir, stdio: 'ignore', windowsHide: true \}\)/);
 	assert.ok(!apply.includes('detached'));
-	assert.match(apply, /child\.once\('exit', code => finish\(code === 0 \? undefined : /);
+	assert.match(apply, /if \(code !== 0\) return failed\(t\('error \{0\}', String\(code \?\? signal \?\? '\?'\)\)\)/);
 	assert.match(apply, /writeFile\(join\(workDir, VOX_UPDATE_OUTCOME_NAME\), JSON\.stringify\(\{ ok: false, versione: update\.version, messaggio: /);
+	// prima di avviare lo script si scrive un esito «non finito», che lo script sostituisce: un mancato avvio non passa in silenzio
+	assert.ok(apply.indexOf("outcome(t('The update did not finish") < apply.indexOf('spawn(powershell, args'));
+	// la scadenza copre anche la scrittura dell'esito, e dopo l'avvio della chiusura non parte un secondo aggiornamento
+	assert.match(apply, /const timer = setTimeout\(\(\) => \{ this\.logService\.warn\([^)]*\); resolve\(\) \}, LAUNCH_TIMEOUT\)/);
+	assert.match(apply, /quitting = true\s+return \{ ok: true \}/);
+	assert.match(apply, /if \(!quitting\) this\._busy = false/);
 	assert.match(apply, /join\(process\.env\['SystemRoot'\] \|\| 'C:\\\\Windows', 'System32', 'WindowsPowerShell', 'v1\.0', 'powershell\.exe'\)/);
 	assert.match(apply, /writeFile\(scriptPath, '\\uFEFF' \+ voxUpdateScript\(\), 'utf8'\)/);
 	// solo la portatile per Windows, impacchettata, con `data` accanto a Vox.exe
@@ -183,8 +189,8 @@ const powershell = join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'Wi
 const exists = file => fs.stat(file).then(() => true, () => false);
 
 async function portable(t) {
-	// nome con spazio, parentesi e apice: i percorsi passano come parametri e non devono dare problemi
-	const root = await fs.mkdtemp(join(tmpdir(), "vox agg (prova) d'oggi-"));
+	// nome con spazio, parentesi, apice e altri segni ammessi da Windows: i percorsi passano come parametri e non devono dare problemi
+	const root = await fs.mkdtemp(join(tmpdir(), "vox agg (prova) d'oggi & 100% $x [1],=~#@-"));
 	t.after(() => fs.rm(root, { recursive: true, force: true }));
 	const app = join(root, 'Vox portatile'), work = join(app, 'data', 'vox-update'), source = join(root, 'nuova versione');
 	const write = async (file, text) => { await fs.mkdir(join(file, '..'), { recursive: true }); await fs.writeFile(file, text) };
@@ -210,7 +216,7 @@ async function portable(t) {
 	await fs.writeFile(script, '\uFEFF' + u.voxUpdateScript(), 'utf8');
 	const run = (sha256, ...extra) => spawnSync(powershell, [...u.voxUpdateScriptArgs(script, { appDir: app, zipPath: zip, workDir: work, backupName: '1.0.0-20261205-153000', newVersion: '1.0.1', sha256, pid: 999999 }).filter(a => a !== '-Avvia'), '-Attesa', '1', '-NoRestart', ...extra], { encoding: 'utf8' });
 	// come fa Vox in chiusura: con -Avvia lo script fa solo partire, in un processo suo, la copia che lavora
-	const launch = sha256 => spawnSync(powershell, [...u.voxUpdateScriptArgs(script, { appDir: app, zipPath: zip, workDir: work, backupName: '1.0.0-20261205-153000', newVersion: '1.0.1', sha256, pid: 999999 }), '-Attesa', '1', '-NoRestart'], { encoding: 'utf8', stdio: 'ignore', windowsHide: true });
+	const launch = sha256 => spawnSync(powershell, [...u.voxUpdateScriptArgs(script, { appDir: app, zipPath: zip, workDir: work, backupName: '1.0.0-20261205-153000', newVersion: '1.0.1', sha256, pid: 999999 }), '-Attesa', '1', '-NoRestart'], { cwd: work, encoding: 'utf8', stdio: 'ignore', windowsHide: true });
 	const text = file => fs.readFile(join(app, file), 'utf8');
 	const untouched = async () => {
 		assert.equal(await text('data/user-data/impostazioni.json'), 'le mie impostazioni');
@@ -256,7 +262,7 @@ test('script: avviato come fa Vox (-Avvia) finisce subito e il lavoro lo fa un p
 	const p = await portable(t);
 	const started = Date.now();
 	const result = p.launch(await p.makeZip());
-	assert.equal(result.status, 0);
+	assert.equal(result.status, 0, await p.log().catch(() => 'nessun registro'));
 	// chi avvia non aspetta lo scambio: l'esito arriva dopo, scritto dalla copia che lavora
 	let outcome = null;
 	for (let i = 0; i < 120 && !outcome; i++) { await new Promise(resolve => setTimeout(resolve, 500)); outcome = await p.outcome().catch(() => null) }
@@ -266,7 +272,8 @@ test('script: avviato come fa Vox (-Avvia) finisce subito e il lavoro lo fa un p
 	await p.untouched();
 	// un valore che non può stare in una riga di comando ferma l'avvio con un errore, senza far partire niente
 	const bad = spawnSync(powershell, ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', join(p.work, 'aggiorna.ps1'), '-App', p.app, '-Zip', p.zip, '-Work', p.work, '-Old', 'x y', '-Version', '1.0.1', '-Sha256', 'a'.repeat(64), '-Avvia'], { encoding: 'utf8' });
-	assert.notEqual(bad.status, 0);
+	assert.equal(bad.status, 1);
+	assert.match(await p.log(), /ERRORE: lo script non è partito: nome della cartella di riserva non valido: x y/);
 });
 
 test('script: zip con un\'impronta diversa, senza Vox.exe o con una cartella dell\'utente → niente cambia', { skip: !windows }, async t => {

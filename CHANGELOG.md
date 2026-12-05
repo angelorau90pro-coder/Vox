@@ -8,7 +8,7 @@ Tutte le modifiche importanti di Vox sono annotate qui. Il formato segue [Keep a
 
 ### Corretto
 
-- L'aggiornamento della versione portatile non partiva: dopo lo scarico Vox si chiudeva, ma lo script che scambia i file non veniva eseguito e restava la versione di prima, senza alcun avviso. Ora Vox aspetta, prima di chiudersi, che lo script sia partito in un processo suo, e se non parte lo dice all'avvio successivo. Chi ha la 1.1.0 portatile deve passare alla 1.1.1 a mano (scaricando lo zip dalla pagina delle release): da lì in poi l'aggiornamento funziona da solo.
+- L'aggiornamento della versione portatile non partiva: dopo lo scarico Vox si chiudeva, ma lo script che scambia i file non veniva eseguito e restava la versione di prima, senza alcun avviso. Ora Vox aspetta, prima di chiudersi, che lo script sia partito in un processo suo, e se lo script non parte o viene fermato a metà lo dice all'avvio successivo. Funziona anche se la cartella della portatile ha nel nome parentesi quadre o altri segni particolari. Chi ha la 1.1.0 portatile deve passare alla 1.1.1 a mano (scaricando lo zip dalla pagina delle release): da lì in poi l'aggiornamento funziona da solo.
 
 ## [1.1.0] - 2026-12-05
 

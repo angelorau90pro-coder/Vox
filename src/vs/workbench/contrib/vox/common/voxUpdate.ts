@@ -219,14 +219,24 @@ function Aperti {
 if ($Avvia) {
 	# Vox avvia questo script con -Avvia e aspetta che finisca prima di chiudersi: questa copia fa solo partire quella
 	# che lavora, in un processo suo. Un figlio diretto di Vox verrebbe chiuso insieme a Vox, e PowerShell avviato da
-	# Vox come processo staccato (senza console) non esegue lo script. I valori sono già controllati da Vox: percorsi
-	# senza virgolette né barra finale, gli altri solo cifre, lettere, punti e trattini.
-	$list = '-NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File "' + $PSCommandPath + '" -App "' + $App + '" -Zip "' + $Zip + '" -Work "' + $Work + '" -Old ' + $Old + ' -Version ' + $Version + ' -Sha256 ' + $Sha256 + ' -ProcessId ' + $ProcessId + ' -Attesa ' + $Attesa
-	if ($NoRestart) { $list += ' -NoRestart' }
-	foreach ($value in $PSCommandPath, $App, $Zip, $Work) { if ($value.Contains('"') -or $value.EndsWith('\')) { throw "percorso non valido: $value" } }
-	foreach ($value in $Old, $Version, $Sha256) { if ($value -notmatch '^[0-9A-Za-z.-]+$') { throw "valore non valido: $value" } }
-	Start-Process -FilePath (Join-Path $PSHOME 'powershell.exe') -ArgumentList $list -WorkingDirectory $Work -WindowStyle Hidden
-	exit 0
+	# Vox come processo staccato (senza console) non esegue lo script.
+	try {
+		# i valori entrano in una riga di comando: si accettano solo quelli che non possono spezzarla
+		foreach ($value in $PSCommandPath, $App, $Zip, $Work) { if ($value -notmatch '^[A-Za-z]:\\[^"\r\n\0]*[^"\r\n\0\\]$') { throw "percorso non valido: $value" } }
+		if ($Old -notmatch '^\d+\.\d+\.\d+-\d{8}-\d{6}$') { throw "nome della cartella di riserva non valido: $Old" }
+		if ($Version -notmatch '^\d+\.\d+\.\d+$') { throw "versione non valida: $Version" }
+		if ($Sha256 -notmatch '^[0-9a-fA-F]{64}$') { throw 'impronta non valida' }
+		$list = '-NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File "' + $PSCommandPath + '" -App "' + $App + '" -Zip "' + $Zip + '" -Work "' + $Work + '" -Old ' + $Old + ' -Version ' + $Version + ' -Sha256 ' + $Sha256 + ' -ProcessId ' + $ProcessId + ' -Attesa ' + $Attesa
+		if ($NoRestart) { $list += ' -NoRestart' }
+		# la cartella di lavoro del nuovo processo è quella di PowerShell: Start-Process non trova il programma se la
+		# cartella corrente ha parentesi quadre nel nome, e lo script usa solo percorsi completi
+		Set-Location -LiteralPath $PSHOME
+		Start-Process -FilePath (Join-Path $PSHOME 'powershell.exe') -ArgumentList $list -WindowStyle Hidden
+		exit 0
+	} catch {
+		Scrivi "ERRORE: lo script non è partito: $($_.Exception.Message)"
+		exit 1
+	}
 }
 $moved = @(); $placed = @(); $left = @(); $ok = $false; $stillOpen = $false; $problem = ''
 try {

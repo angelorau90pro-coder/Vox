@@ -444,6 +444,7 @@ export const it: Record<string, string> = {
 	"Windows PowerShell was not found: {0}": "Windows PowerShell non è stato trovato: {0}",
 	"The update script could not be started ({0})": "Lo script dell'aggiornamento non è partito ({0})",
 	"error {0}": "errore {0}",
+	"The update did not finish: the script that replaces the files did not start or was stopped": "L'aggiornamento non è arrivato in fondo: lo script che scambia i file non è partito o è stato fermato",
 	"Vox was updated to version {0}.": "Vox è stato aggiornato alla versione {0}.",
 	"Vox updates": "Aggiornamenti di Vox",
 	"Vox {0}": "Vox {0}",

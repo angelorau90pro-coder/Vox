@@ -85,6 +85,7 @@ export class VoxUpdateMainService implements IVoxUpdateService {
 		if (this._busy) return { ok: false, message: t('An update is already in progress.') }
 		this._busy = true
 		let listener: IDisposable | undefined
+		let quitting = false
 		try {
 			// si chiede di nuovo a GitHub: indirizzi e dimensioni non arrivano mai dalla finestra
 			const check = await checkVoxUpdate(this.productService.voxVersion ?? '')
@@ -121,27 +122,35 @@ export class VoxUpdateMainService implements IVoxUpdateService {
 			// Lo script parte solo quando la chiusura è certa: se l'utente la annulla (un file non salvato) non succede niente.
 			// Vox aspetta (`join`) che questo PowerShell abbia fatto partire, in un processo suo, la copia dello script
 			// che lavora: un figlio diretto di Vox verrebbe chiuso insieme a Vox, e PowerShell avviato come processo
-			// staccato, senza console, non esegue lo script. Se non parte, lo si scrive nell'esito: al prossimo avvio
-			// Vox lo dice, invece di chiudersi e basta.
+			// staccato, senza console, non esegue lo script.
 			listener = Event.once(this.lifecycleMainService.onWillShutdown)(e => e.join('vox-update', new Promise<void>(resolve => {
+				// la scadenza vale per tutto, scrittura dell'esito compresa: la chiusura non resta mai appesa
+				const timer = setTimeout(() => { this.logService.warn('[vox update] lo script non ha risposto in tempo: Vox si chiude lo stesso'); resolve() }, LAUNCH_TIMEOUT)
+				const done = () => { clearTimeout(timer); resolve() }
+				const outcome = (message: string) => writeFile(join(workDir, VOX_UPDATE_OUTCOME_NAME), JSON.stringify({ ok: false, versione: update.version, messaggio: message }), 'utf8')
+					.catch(error => this.logService.error('[vox update] esito non scritto', error))
 				let settled = false
-				const finish = (problem?: string) => {
+				const failed = (problem: string) => {
 					if (settled) return
 					settled = true
-					clearTimeout(timer)
-					if (problem === undefined) return resolve()
 					this.logService.error('[vox update] lo script non è partito: ' + problem)
-					writeFile(join(workDir, VOX_UPDATE_OUTCOME_NAME), JSON.stringify({ ok: false, versione: update.version, messaggio: t('The update script could not be started ({0})', problem) }), 'utf8').then(resolve, () => resolve())
+					outcome(t('The update script could not be started ({0})', problem)).then(done)
 				}
-				// se non risponde non si tiene ferma la chiusura; può essere partito lo stesso, quindi niente esito
-				const timer = setTimeout(() => finish(), LAUNCH_TIMEOUT)
-				try {
-					const child = spawn(powershell, args, { cwd: workDir, stdio: 'ignore', windowsHide: true })
-					child.once('error', error => finish(error.message))
-					child.once('exit', code => finish(code === 0 ? undefined : t('error {0}', String(code))))
-				} catch (error) {
-					finish(error instanceof Error ? error.message : String(error))
-				}
+				// Prima di tutto un esito «non finito», che lo script sostituisce con quello vero quando ha finito: se
+				// non parte, o viene fermato a metà, al prossimo avvio Vox lo dice invece di tacere.
+				outcome(t('The update did not finish: the script that replaces the files did not start or was stopped')).then(() => {
+					try {
+						const child = spawn(powershell, args, { cwd: workDir, stdio: 'ignore', windowsHide: true })
+						child.once('error', error => failed(error.message))
+						child.once('exit', (code, signal) => {
+							if (code !== 0) return failed(t('error {0}', String(code ?? signal ?? '?')))
+							settled = true
+							done()
+						})
+					} catch (error) {
+						failed(error instanceof Error ? error.message : String(error))
+					}
+				})
 			})))
 			this.logService.info(`[vox update] ${current} -> ${update.version}: zip verificato, chiudo Vox`)
 			const veto = await this.lifecycleMainService.quit()
@@ -149,6 +158,8 @@ export class VoxUpdateMainService implements IVoxUpdateService {
 				listener.dispose()
 				return { ok: false, message: t('Vox was not closed, so the update was not installed. Start the update again when you can close Vox.') }
 			}
+			// la chiusura è partita: un'altra finestra non deve poter avviare un secondo aggiornamento
+			quitting = true
 			return { ok: true }
 		} catch (error) {
 			// l'ascolto non deve restare: farebbe partire lo script a una chiusura successiva, ore dopo
@@ -156,7 +167,7 @@ export class VoxUpdateMainService implements IVoxUpdateService {
 			this.logService.error('[vox update]', error)
 			return { ok: false, message: error instanceof Error ? error.message : String(error) }
 		} finally {
-			this._busy = false
+			if (!quitting) this._busy = false
 		}
 	}
 }
