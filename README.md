@@ -4,7 +4,7 @@ Vox è un ambiente di sviluppo con l'intelligenza artificiale integrata, basato 
 
 L'IA di Vox gira sul PC, con modelli locali. Vox non ha fornitori in cloud da configurare con una chiave API e non passa da altri programmi di IA.
 
-**Versione attuale: 1.0.0** (vedi [CHANGELOG.md](CHANGELOG.md)).
+**Versione attuale: 1.1.0** (vedi [CHANGELOG.md](CHANGELOG.md)).
 
 ## Cosa fa
 
@@ -14,6 +14,7 @@ L'IA di Vox gira sul PC, con modelli locali. Vox non ha fornitori in cloud da co
   - agente, che usa gli strumenti: legge e scrive i file, usa il terminale e cerca nel progetto.
 
   Ogni messaggio ha un punto di ripristino: si può tornare indietro e rimettere com'erano i file che l'agente ha cambiato con `edit_file` e `rewrite_file`. I file creati o cancellati dall'agente, e quelli cambiati dal terminale, restano come sono. Una riga sopra la casella dei messaggi dice quanta parte della finestra di contesto del modello occupa la richiesta; un clic apre il dettaglio.
+  L'agente può installare ciò che manca per finire il lavoro (un pacchetto con npm o pip, un programma con winget, un file da scaricare), ma Vox chiede sempre la conferma dell'utente prima di eseguire un comando che installa o scarica qualcosa dal web, anche con l'approvazione automatica del terminale accesa. Il riconoscimento è largo ma non è una barriera di sicurezza: un comando scritto apposta per nascondersi può sfuggire, e i comandi che compilano o provano il progetto (`cargo build`, `go test`, `dotnet build`, `mvn`, `gradle`) non chiedono conferma anche se scaricano da soli le dipendenze dichiarate dal progetto.
 - **Modifica rapida** (Ctrl+K) del codice selezionato, con la revisione delle modifiche proposte: si accettano o si rifiutano una per una, o per file intero.
 - **Completamento automatico** con un modello locale.
 - **Messaggi di commit** proposti dall'IA nel controllo del codice sorgente.
@@ -74,7 +75,8 @@ La **libreria dei modelli**, nelle Impostazioni di Vox, fa queste cose:
 
 ## Riservatezza
 
-- Vox non invia statistiche d'uso e non cerca aggiornamenti di sé stesso su un server.
+- Vox non invia statistiche d'uso.
+- Solo la versione portatile per Windows cerca gli aggiornamenti di Vox: una ventina di secondi dopo l'avvio, con il comando «Vox: Cerca aggiornamenti» e con un clic sulla voce «Vox <versione>» nella barra di stato (in basso a destra; diventa «Vox <versione> disponibile» quando c'è una versione nuova), chiede a GitHub (`api.github.com`) qual è l'ultima release di questo repository. A GitHub arriva solo quella richiesta, senza dati dell'utente. Lo scarico parte solo se l'utente sceglie «Aggiorna e riavvia», e solo da GitHub. La richiesta all'avvio si spegne con l'impostazione `update.mode` su `none` o `manual`; il comando resta. La versione installata e quelle per gli altri sistemi non chiedono niente.
 - Come VS Code, Vox calcola all'avvio alcuni identificativi della macchina e li conserva sul PC. Non li usa per statistiche e il programma impacchettato non li manda a nessuno: le richieste della vista Estensioni li aggiungerebbero solo con le statistiche d'uso attive, che Vox non ha. Fa eccezione la finestra di sviluppo (`scripts/code.bat`, `scripts/code.sh`), che come VS Code li aggiunge.
 - Per l'IA, Vox parla solo con i modelli locali su `127.0.0.1`.
 - I server MCP aggiunti dall'utente possono essere remoti: in quel caso ricevono le chiamate agli strumenti che offrono.
@@ -132,7 +134,7 @@ I test leggono il TypeScript togliendo i tipi, quindi non vedono gli errori di t
 
 ## Pacchetto e installer per Windows
 
-Il repository non pubblica pacchetti pronti: l'app si costruisce dai sorgenti.
+L'installer non è pubblicato: si costruisce dai sorgenti. Nelle release del repository c'è solo lo zip dei file dell'app per la versione portatile (vedi più sotto).
 
 1. Dopo `npm install` non serve altro per l'interfaccia React: la compilazione del pacchetto (`compile-build`) esegue prima `npm run buildreact` da sola (il passo `vox-buildreact`). Per saltarlo, con un bundle appena compilato, imposta `VOX_SKIP_BUILDREACT=1`.
 2. Su un PC senza Windows 10 SDK, dopo ogni `npm install`, esegui `node build/vox-pacchetto/gulp-electron-senza-sdk.mjs`.
@@ -140,6 +142,27 @@ Il repository non pubblica pacchetti pronti: l'app si costruisce dai sorgenti.
 4. `npm run gulp vscode-win32-x64-inno-updater`, poi `npm run gulp vscode-win32-x64-user-setup`, crea `.build/win32-x64/user-setup/VoxSetup.exe`.
 
 L'app si può usare anche senza installarla, come copia portatile: una cartella `data` accanto all'eseguibile tiene impostazioni, conversazioni ed estensioni, come nella modalità portatile di VS Code.
+
+### Aggiornamento della versione portatile
+
+La versione portatile per Windows si aggiorna dalle release di questo repository. Quando su GitHub c'è una release con un numero di versione più alto, Vox lo dice e, se l'utente sceglie «Aggiorna e riavvia»:
+
+1. scarica lo zip della release e lo accetta solo se dimensione e impronta SHA-256 sono quelle pubblicate;
+2. si chiude;
+3. uno script estrae lo zip in una cartella di prova, sposta i file della versione in uso in `versioni-precedenti\<versione>-<data>` e mette al loro posto quelli nuovi;
+4. Vox si riapre.
+
+`data` (impostazioni, chat, estensioni) e `ia-locali` (motore e modelli) non vengono toccate. Se un passo fallisce, lo script rimette a posto la versione di prima; se non ci riesce del tutto (un file tenuto aperto da un altro programma) non riavvia Vox e scrive nel registro che cosa è rimasto in `versioni-precedenti`, da rimettere a mano; che cosa ha fatto è scritto in `data\vox-update\aggiornamento.log`, e al primo avvio Vox dice se l'aggiornamento è riuscito. Se il PC si spegne o il disco si stacca proprio durante lo scambio dei file, Vox può non ripartire: i file di prima sono interi nella cartella di `versioni-precedenti` indicata nel registro e vanno rimessi a mano accanto a `data`. Le versioni precedenti restano nella cartella `versioni-precedenti` finché l'utente non le cancella: ognuna occupa circa quanto l'app.
+
+L'impronta SHA-256 sta nella stessa release dello zip: protegge da uno scarico rovinato, non da chi riuscisse a pubblicare una release al posto dell'autore. Lo zip, come l'installer, non è firmato.
+
+Per pubblicare una release, dopo aver fatto il pacchetto e il push di `main` e del tag `v<versione>` (lo script non crea il tag: la release deve indicare proprio i sorgenti del pacchetto):
+
+```powershell
+powershell -ExecutionPolicy Bypass -File build\vox-pacchetto\rilascio.ps1 -Pubblica
+```
+
+Lo script crea `Vox-portable-win32-x64-<versione>.zip` e il file `.sha256` in `.build\vox-rilascio`, li controlla e li allega alla release `v<versione>` con `gh`. Senza `-Pubblica` prepara solo i due file; rilanciato con `-Pubblica` li riusa dopo averli ricontrollati. La versione è `voxVersion` del pacchetto: la portatile si aggiorna solo se è più alta della sua.
 
 ## Limiti noti
 
@@ -168,7 +191,8 @@ Per una nuova versione:
 1. aggiorna `voxVersion` e `voxRelease`;
 2. aggiorna la riga «Versione attuale» di questo file;
 3. aggiungi la voce in `CHANGELOG.md`;
-4. fai il commit e crea il tag.
+4. fai il commit, crea il tag e fai il push di `main` e del tag;
+5. fai il pacchetto e pubblica la release con `build\vox-pacchetto\rilascio.ps1 -Pubblica`: senza la release le copie portatili non vedono la versione nuova.
 
 ## Struttura del codice
 

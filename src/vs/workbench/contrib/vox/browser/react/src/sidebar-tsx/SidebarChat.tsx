@@ -25,6 +25,7 @@ import { WarningBox } from '../vox-settings-tsx/WarningBox.js';
 import { getModelCapabilities, getIsReasoningEnabledState, validEffortOf } from '../../../../common/modelCapabilities.js';
 import { AlertTriangle, File, Ban, Check, ChevronRight, Dot, FileIcon, Pencil, Undo, Undo2, X, Flag, Copy as CopyIcon, Info, CirclePlus, Ellipsis, CircleEllipsis, Folder, ALargeSmall, TypeOutline, Text, FileText, FolderOpen, FolderTree, Search, FilePlus, Trash2, FilePen, FileCode, SquareTerminal, Terminal, TextSearch, BookMarked, ListChecks, Plug, Brain, Sparkles, ArrowUp, History, Lightbulb, BookOpen } from 'lucide-react';
 import { ChatMessage, CheckpointEntry, StagingSelectionItem, ToolMessage } from '../../../../common/chatThreadServiceTypes.js';
+import { commandInstallsFromWeb } from '../../../../common/installCommands.js';
 import { approvalTypeOfBuiltinToolName, builtinToolsThatAlwaysAsk, BuiltinToolCallParams, BuiltinToolName, ToolName, LintErrorItem, ToolApprovalType, toolApprovalTypes, urisOfBuiltinToolParams } from '../../../../common/toolsServiceTypes.js';
 import { CopyButton, EditToolAcceptRejectButtonsHTML, IconShell1, JumpToFileButton, JumpToTerminalButton, StatusIndicator, StatusIndicatorForApplyButton, useApplyStreamState, useEditToolStreamState } from '../markdown/ApplyBlockHoverButtons.js';
 import { IsRunningType } from '../../../chatThreadService.js';
@@ -1707,12 +1708,20 @@ const ToolRequestAcceptRejectButtons = ({ toolName, toolParams }: { toolName: To
 	// il percorso passa da un collegamento, Vox non ha potuto controllarlo oppure sta nella cartella .vox del progetto.
 	// Va spiegato, e l'interruttore non serve.
 	const askedDespiteAutoApprove = !!approvalType && !!voxSettingsState.globalSettings.autoApprove[approvalType] && !builtinToolsThatAlwaysAsk.has(toolName) && outsidePaths.length === 0
+	// Un comando che installa o scarica dal web chiede sempre conferma (lo decide chatThreadService con la stessa
+	// funzione): va detto, e l'interruttore dell'approvazione automatica non serve perché non cambierebbe la richiesta.
+	const installsFromWeb = (toolName === 'run_command' || toolName === 'run_persistent_command')
+		&& commandInstallsFromWeb((toolParams as BuiltinToolCallParams['run_command' | 'run_persistent_command'] | undefined)?.command ?? '')
 	const buttons = <div className="flex flex-wrap gap-2 items-center">
 		{approveButton}
 		{cancelButton}
-		{outsidePaths.length === 0 && !builtinToolsThatAlwaysAsk.has(toolName) && !askedDespiteAutoApprove ? approvalToggle : null}
+		{outsidePaths.length === 0 && !installsFromWeb && !builtinToolsThatAlwaysAsk.has(toolName) && !askedDespiteAutoApprove ? approvalToggle : null}
 	</div>
 	if (outsidePaths.length === 0) {
+		if (installsFromWeb) return <div className="flex flex-col gap-1">
+			<div className="text-[11.5px] leading-snug text-vox-fg-1 bg-vox-warning-soft border border-vox-warning-border rounded-vox-md px-2.5 py-1.5">{t("This command installs or downloads something from the web: it always needs your approval.")}</div>
+			{buttons}
+		</div>
 		// Uno strumento di sola lettura con percorsi tutti dentro il progetto arriva qui solo se il percorso passa da un
 		// collegamento simbolico o una giunzione, oppure se il disco non ha permesso di controllarlo (lo decide
 		// chatThreadService): va detto, altrimenti i pulsanti restano senza spiegazione.

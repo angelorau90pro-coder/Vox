@@ -54,6 +54,7 @@ import './voxOnboardingService.js'
 // register misc service
 import './miscWokrbenchContrib.js'
 import './removedProvidersNoticeContrib.js'
+import './voxUpdateContrib.js'
 
 // register file service (for explorer context menu)
 import './fileService.js'
@@ -74,6 +75,7 @@ import '../common/refreshModelService.js'
 
 // libreria dei modelli locali (scarico e rimozione)
 import '../common/localModelLibraryService.js'
+import '../common/voxUpdateService.js'
 
 // informazioni di debug (comando "Vox: Log Debug Info")
 import '../common/voxDebugInfoService.js'

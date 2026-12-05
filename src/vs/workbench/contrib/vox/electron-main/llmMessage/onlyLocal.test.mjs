@@ -86,9 +86,13 @@ test('le IA in CLI non ci sono più: nessun sorgente le avvia e il loro nome res
 	const inService = [...(await read('common/voxSettingsService.ts')).matchAll(/^.*cliAgent.*$/gim)].map(match => match[0].trim());
 	assert.equal(inService.length, 2);
 	for (const line of inService) assert.match(line, /^delete \(\w+ as \{ lastModelOfCliAgent\?: unknown \}\)\.lastModelOfCliAgent\b/);
-	// i soli processi avviati dal codice di Vox: llama-server per i modelli locali e git per i messaggi di commit
+	// i soli processi avviati dal codice di Vox: llama-server per i modelli locali, git per i messaggi di commit e
+	// PowerShell di Windows per lo script che sostituisce i file della portatile dopo un aggiornamento approvato
 	// (i server MCP scelti dall'utente li avvia la libreria MCP)
-	assert.deepEqual(spawning.sort(), ['electron-main/llmMessage/localModels.ts', 'electron-main/voxSCMMainService.ts']);
+	assert.deepEqual(spawning.sort(), ['electron-main/llmMessage/localModels.ts', 'electron-main/voxSCMMainService.ts', 'electron-main/voxUpdateMainService.ts']);
+	const updater = await read('electron-main/voxUpdateMainService.ts');
+	assert.deepEqual([...updater.matchAll(/\b(?:spawn|exec|execFile|fork)\w*\(/g)].map(match => match[0]), ['spawn(']);
+	assert.match(updater, /spawn\(powershell, args, /);
 	// il canale delle richieste non ha più le parti che servivano alle CLI
 	for (const file of ['common/sendLLMMessageTypes.ts', 'common/sendLLMMessageService.ts', 'electron-main/llmMessage/sendLLMMessage.ts', 'electron-main/llmMessage/sendLLMMessage.impl.ts']) {
 		assert.equal(/cliAllowWrite|workspaceFolder/.test(await read(file)), false, file);
@@ -206,11 +210,31 @@ test('scarico e ricerca dei modelli sono gli unici accessi a Internet: solo Hugg
 	// («fetch failed» in `sendLLMMessage.ts` è il testo di un errore, non una richiesta.)
 	const users = [];
 	for (const file of files) if (/\bfetch\b/.test((await read(file)).replace(/\/\/.*$/gm, '').replace(/fetch failed/g, ''))) users.push(file);
+	// Dal 05/12/2026 c'è anche l'aggiornamento della versione portatile (voluto dall'utente): parla solo con GitHub, più sotto.
+	// `common/installCommands.ts` nomina «fetch» solo come sottocomando da riconoscere (`git fetch`, `cargo fetch`).
+	assert.equal(/\bfetch\s*\(/.test(await read('common/installCommands.ts')), false);
 	assert.deepEqual(users.sort(), [
+		'common/installCommands.ts',
 		'electron-main/llmMessage/localModels.ts', 'electron-main/llmMessage/sendLLMMessage.impl.ts',
 		'electron-main/llmMessage/voxLocalFIM.ts', 'electron-main/localModelLibrary/localModelDownload.ts',
 		'electron-main/localModelLibrary/localModelSearch.ts', 'electron-main/mcpChannel.ts',
+		'electron-main/voxUpdateDownload.ts',
 	]);
+
+	// L'aggiornamento: non importa niente oltre alla sua parte pura e alle traduzioni, quindi non può leggere impostazioni,
+	// conversazioni o file dell'utente. Una sola `fetch`, sempre GET e senza corpo, verso un indirizzo controllato prima
+	// della richiesta e dopo ogni reindirizzamento (seguito a mano); niente credenziali.
+	const update = await read('electron-main/voxUpdateDownload.ts');
+	assert.deepEqual(packagesImportedBy(update), ['node:crypto', 'node:fs/promises', 'node:path']);
+	assert.deepEqual([...update.matchAll(/from '(\.[^']+)'/g)].map(match => match[1]), ['../common/voxI18n.js', '../common/voxUpdate.js']);
+	assert.equal([...update.matchAll(/\bfetch\(/g)].length, 1);
+	assert.match(update, /rt\.fetch\(url, \{ method: 'GET', redirect: 'manual', credentials: 'omit', referrerPolicy: 'no-referrer', headers: \{ 'User-Agent': 'Vox', 'Accept': accept, 'Accept-Encoding': 'identity' \}, signal: controller\.signal \}\)/);
+	assert.equal([...update.matchAll(/isAllowedVoxUpdateURL\(url\)/g)].length, 2);
+	assert.equal(/\bbody:|method: '(?!GET')|Authorization|Cookie|readFile|process\.env/i.test(update), false);
+	// gli indirizzi dell'aggiornamento stanno solo nella parte pura: il repository di Vox e i siti di GitHub
+	const updateCore = await read('common/voxUpdate.ts');
+	assert.deepEqual([...new Set([...updateCore.matchAll(/https?:\/\/[^\s`'"$/]+/g)].map(match => match[0]))].sort(), ['https://api.github.com', 'https://github.com']);
+	assert.match(updateCore, /VOX_UPDATE_HOSTS = \['api\.github\.com', 'github\.com', 'objects\.githubusercontent\.com', 'release-assets\.githubusercontent\.com'\] as const/);
 	const mcp = await read('electron-main/mcpChannel.ts');
 	assert.deepEqual([...mcp.replace(/\/\/.*$/gm, '').matchAll(/\bfetch\b.*/g)].map(match => match[0]), ["fetch: (input, init) => fetch(input, { ...init, headers: { ...init?.headers, ...headers, Accept: 'text/event-stream' } }) },"]);
 

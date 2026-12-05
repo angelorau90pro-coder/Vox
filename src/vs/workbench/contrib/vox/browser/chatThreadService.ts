@@ -18,6 +18,7 @@ import { getErrorMessage, LLMTokenStats, RawToolCallObj, RawToolParamsObj } from
 import { generateUuid } from '../../../../base/common/uuid.js';
 import { FeatureName, ModelSelection, ModelSelectionOptions } from '../common/voxSettingsTypes.js';
 import { IVoxSettingsService } from '../common/voxSettingsService.js';
+import { commandInstallsFromWeb } from '../common/installCommands.js';
 import { approvalTypeOfBuiltinToolName, builtinToolsThatAlwaysAsk, BuiltinToolCallParams, BuiltinToolName, ToolCallParams, ToolName, ToolResult, urisOfBuiltinToolParams } from '../common/toolsServiceTypes.js';
 import { IToolsService } from './toolsService.js';
 import { CancellationToken } from '../../../../base/common/cancellation.js';
@@ -767,7 +768,11 @@ class ChatThreadService extends Disposable implements IChatThreadService {
 			}
 
 			if (approvalType || touchesOutsideWorkspace) {
-				const autoApprove = !touchesOutsideWorkspace && !touchesProjectDir && !builtinToolsThatAlwaysAsk.has(toolName) && !!approvalType && this._settingsService.state.globalSettings.autoApprove[approvalType]
+				// VOX: un comando che installa o scarica qualcosa dal web chiede sempre conferma, anche con l'approvazione
+				// automatica del terminale attiva: porta sul PC codice che l'utente non ha visto
+				const installsFromWeb = isBuiltInTool && (toolName === 'run_command' || toolName === 'run_persistent_command')
+					&& commandInstallsFromWeb((toolParams as BuiltinToolCallParams['run_command' | 'run_persistent_command']).command)
+				const autoApprove = !touchesOutsideWorkspace && !touchesProjectDir && !installsFromWeb && !builtinToolsThatAlwaysAsk.has(toolName) && !!approvalType && this._settingsService.state.globalSettings.autoApprove[approvalType]
 				// add a tool_request because we use it for UI if a tool is loading (this should be improved in the future)
 				this._addMessageToThread(threadId, { role: 'tool', type: 'tool_request', content: '(Awaiting user permission...)', result: null, name: toolName, params: toolParams, id: toolId, rawParams: opts.unvalidatedToolParams, mcpServerName })
 				if (!autoApprove) {

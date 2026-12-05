@@ -135,6 +135,8 @@ import { MCPChannel } from '../../workbench/contrib/vox/electron-main/mcpChannel
 import { ILocalModelLibraryService } from '../../workbench/contrib/vox/common/localModelLibraryService.js';
 import { LOCAL_MODEL_LIBRARY_CHANNEL } from '../../workbench/contrib/vox/common/localModelLibraryTypes.js';
 import { LocalModelLibraryMainService } from '../../workbench/contrib/vox/electron-main/localModelLibrary/localModelLibraryMainService.js';
+import { IVoxUpdateService, VOX_UPDATE_CHANNEL } from '../../workbench/contrib/vox/common/voxUpdateService.js';
+import { VoxUpdateMainService } from '../../workbench/contrib/vox/electron-main/voxUpdateMainService.js';
 /**
  * The main VS Code application. There will only ever be one instance,
  * even if the user starts many instances (e.g. from the command line).
@@ -1107,6 +1109,7 @@ export class CodeApplication extends Disposable {
 		services.set(IVoxDebugInfoService, new SyncDescriptor(VoxDebugInfoMainService, undefined, false));
 		services.set(IVoxSCMService, new SyncDescriptor(VoxSCMService, undefined, false));
 		services.set(ILocalModelLibraryService, new SyncDescriptor(LocalModelLibraryMainService, undefined, false));
+		services.set(IVoxUpdateService, new SyncDescriptor(VoxUpdateMainService, undefined, false));
 
 		// Default Extensions Profile Init
 		services.set(IExtensionsProfileScannerService, new SyncDescriptor(ExtensionsProfileScannerService, undefined, true));
@@ -1255,6 +1258,10 @@ export class CodeApplication extends Disposable {
 		// Libreria dei modelli locali (scarico e rimozione): canale separato da quello delle richieste dell'IA
 		const localModelLibraryChannel = ProxyChannel.fromService(accessor.get(ILocalModelLibraryService), disposables);
 		mainProcessElectronServer.registerChannel(LOCAL_MODEL_LIBRARY_CHANNEL, localModelLibraryChannel);
+
+		// Aggiornamento della versione portatile dalle release di GitHub
+		const voxUpdateChannel = ProxyChannel.fromService(accessor.get(IVoxUpdateService), disposables);
+		mainProcessElectronServer.registerChannel(VOX_UPDATE_CHANNEL, voxUpdateChannel);
 
 		// Vox added this
 		const mcpChannel = new MCPChannel();

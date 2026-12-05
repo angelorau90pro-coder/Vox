@@ -4,6 +4,18 @@ Tutte le modifiche importanti di Vox sono annotate qui. Il formato segue [Keep a
 
 ## [Non rilasciato]
 
+## [1.1.0] - 2026-12-05
+
+### Aggiunto
+
+- La versione portatile per Windows si aggiorna dalle release di GitHub: all'avvio, con il comando «Vox: Cerca aggiornamenti» e con un clic sulla voce «Vox <versione>» nella barra di stato in basso a destra, Vox controlla se c'è una versione più nuova e chiede se installarla. Lo zip si accetta solo con la dimensione e l'impronta SHA-256 pubblicate; i file della versione di prima si conservano in `versioni-precedenti`, e `data` e `ia-locali` non vengono toccate. Se qualcosa va storto torna la versione di prima, e al primo avvio Vox dice com'è andata.
+- `build/vox-pacchetto/rilascio.ps1` prepara lo zip della release e, con `-Pubblica`, la pubblica.
+- L'agente sa che può installare ciò che manca per finire il lavoro (pacchetti, programmi, file da scaricare).
+
+### Sicurezza
+
+- Un comando del terminale che installa o scarica qualcosa dal web (npm, pip, winget, curl, git clone e simili) chiede sempre la conferma dell'utente, anche con l'approvazione automatica del terminale accesa. Il riquadro dice perché chiede.
+
 ### Tolto
 
 - Le IA in CLI (Codex, Antigravity, Devin, Copilot, OpenCode, Kimi e le altre) non sono più un motore della chat: Vox usa solo le IA locali. Sono spariti la sezione «IA in CLI» delle Impostazioni, la scheda del primo avvio e la scelta del modello della CLI nella chat; Vox non avvia più quei programmi.
@@ -12,6 +24,7 @@ Tutte le modifiche importanti di Vox sono annotate qui. Il formato segue [Keep a
 ### Riservatezza
 
 - Il processo principale rifiuta ogni richiesta che non sia per le IA locali.
+- La versione portatile per Windows ora chiede a GitHub, all'avvio, qual è l'ultima release di Vox (prima Vox non cercava aggiornamenti). Non manda dati dell'utente; si spegne con l'impostazione `update.mode` su `none` o `manual`.
 
 ## [1.0.0] - 2026-11-23
 

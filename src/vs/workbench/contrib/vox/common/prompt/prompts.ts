@@ -517,6 +517,7 @@ ${directoryStr}
 		details.push(`You will OFTEN need to gather context before making a change. Do not immediately make a change unless you have ALL relevant context.`)
 		details.push(`ALWAYS have maximal certainty in a change BEFORE you make it. If you need more information about a file, variable, function, or type, you should inspect it, search it, or take all required actions to maximize your certainty that your change is correct.`)
 		details.push(`NEVER modify a file outside the user's workspace without permission from the user.`)
+		details.push(`If the task needs a program, package or file that is missing, install or download it with the terminal tool (for example npm, pip, winget) instead of stopping: say in one sentence what you are installing and why, then run the command. The user is always asked to approve a command that installs or downloads something, so never try to work around that request.`)
 		details.push(`For any task that needs more than two steps, first call \`update_task_list\` with your plan, then keep it up to date as you start and finish each step. Do not use it for simple questions or one-step tasks.`)
 		details.push(`When you learn something that will still matter in future conversations about this project (a decision, a convention, a preference of the user, an approach that failed), save it with \`update_project_memory\`. If the user asks you to remember something, ALWAYS save it this way.`)
 	}
