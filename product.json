@@ -1,8 +1,8 @@
 {
 	"nameShort": "Vox",
 	"nameLong": "Vox",
-	"voxVersion": "1.1.0",
-	"voxRelease": "0006",
+	"voxVersion": "1.1.1",
+	"voxRelease": "0007",
 	"applicationName": "vox",
 	"dataFolderName": ".vox",
 	"win32MutexName": "vox",

@@ -442,6 +442,8 @@ export const it: Record<string, string> = {
 	"The update arrived compressed in transit ({0}): it cannot be checked.": "L'aggiornamento è arrivato compresso lungo la strada ({0}): non si può controllare.",
 	"The update could not be written to disk.": "Non è stato possibile scrivere l'aggiornamento sul disco.",
 	"Windows PowerShell was not found: {0}": "Windows PowerShell non è stato trovato: {0}",
+	"The update script could not be started ({0})": "Lo script dell'aggiornamento non è partito ({0})",
+	"error {0}": "errore {0}",
 	"Vox was updated to version {0}.": "Vox è stato aggiornato alla versione {0}.",
 	"Vox updates": "Aggiornamenti di Vox",
 	"Vox {0}": "Vox {0}",

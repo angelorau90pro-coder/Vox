@@ -97,7 +97,7 @@ test('script: i percorsi passano come parametri e i valori strani si rifiutano',
 	const script = 'D:\\Programmi (miei)\\Vox d\'oggi\\data\\vox-update\\aggiorna.ps1';
 	const args = u.voxUpdateScriptArgs(script, ok);
 	assert.deepEqual(args.slice(0, 8), ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', script]);
-	assert.deepEqual(args.slice(8), ['-App', ok.appDir, '-Zip', ok.zipPath, '-Work', ok.workDir, '-Old', ok.backupName, '-Version', '1.0.1', '-Sha256', ok.sha256, '-ProcessId', '4321']);
+	assert.deepEqual(args.slice(8), ['-App', ok.appDir, '-Zip', ok.zipPath, '-Work', ok.workDir, '-Old', ok.backupName, '-Version', '1.0.1', '-Sha256', ok.sha256, '-ProcessId', '4321', '-Avvia']);
 	// niente -Command: il testo dello script non si compone mai con i percorsi
 	assert.ok(!args.includes('-Command') && !args.includes('-EncodedCommand'));
 	for (const bad of [
@@ -136,7 +136,12 @@ test('servizio principale: rifà il controllo, parte solo a chiusura certa e non
 	assert.match(apply, /\} catch \(error\) \{\s+\/\/[^\n]*\n\s+listener\?\.dispose\(\)/); // neanche dopo un errore resta in ascolto
 	// PowerShell si cerca prima di scaricare e di chiudere: se manca lo dice la finestra ancora aperta
 	assert.ok(apply.indexOf('Windows PowerShell was not found') < apply.indexOf('await downloadVoxUpdate('));
-	assert.match(apply, /spawn\(powershell, args, \{ cwd: workDir, detached: true, stdio: 'ignore', windowsHide: true \}\)/);
+	// Vox aspetta il PowerShell che fa partire lo script (non staccato: senza console non lo eseguirebbe) e, se non parte, lo scrive nell'esito
+	assert.match(apply, /onWillShutdown\)\(e => e\.join\('vox-update', new Promise<void>\(resolve => \{/);
+	assert.match(apply, /spawn\(powershell, args, \{ cwd: workDir, stdio: 'ignore', windowsHide: true \}\)/);
+	assert.ok(!apply.includes('detached'));
+	assert.match(apply, /child\.once\('exit', code => finish\(code === 0 \? undefined : /);
+	assert.match(apply, /writeFile\(join\(workDir, VOX_UPDATE_OUTCOME_NAME\), JSON\.stringify\(\{ ok: false, versione: update\.version, messaggio: /);
 	assert.match(apply, /join\(process\.env\['SystemRoot'\] \|\| 'C:\\\\Windows', 'System32', 'WindowsPowerShell', 'v1\.0', 'powershell\.exe'\)/);
 	assert.match(apply, /writeFile\(scriptPath, '\\uFEFF' \+ voxUpdateScript\(\), 'utf8'\)/);
 	// solo la portatile per Windows, impacchettata, con `data` accanto a Vox.exe
@@ -203,7 +208,9 @@ async function portable(t) {
 	};
 	const script = join(work, 'aggiorna.ps1');
 	await fs.writeFile(script, '\uFEFF' + u.voxUpdateScript(), 'utf8');
-	const run = sha256 => spawnSync(powershell, [...u.voxUpdateScriptArgs(script, { appDir: app, zipPath: zip, workDir: work, backupName: '1.0.0-20261205-153000', newVersion: '1.0.1', sha256, pid: 999999 }), '-Attesa', '1', '-NoRestart'], { encoding: 'utf8' });
+	const run = (sha256, ...extra) => spawnSync(powershell, [...u.voxUpdateScriptArgs(script, { appDir: app, zipPath: zip, workDir: work, backupName: '1.0.0-20261205-153000', newVersion: '1.0.1', sha256, pid: 999999 }).filter(a => a !== '-Avvia'), '-Attesa', '1', '-NoRestart', ...extra], { encoding: 'utf8' });
+	// come fa Vox in chiusura: con -Avvia lo script fa solo partire, in un processo suo, la copia che lavora
+	const launch = sha256 => spawnSync(powershell, [...u.voxUpdateScriptArgs(script, { appDir: app, zipPath: zip, workDir: work, backupName: '1.0.0-20261205-153000', newVersion: '1.0.1', sha256, pid: 999999 }), '-Attesa', '1', '-NoRestart'], { encoding: 'utf8', stdio: 'ignore', windowsHide: true });
 	const text = file => fs.readFile(join(app, file), 'utf8');
 	const untouched = async () => {
 		assert.equal(await text('data/user-data/impostazioni.json'), 'le mie impostazioni');
@@ -220,7 +227,7 @@ async function portable(t) {
 		await untouched();
 	};
 	const outcome = async () => u.parseVoxUpdateOutcome(await fs.readFile(join(work, 'esito.json'), 'utf8'));
-	return { app, work, source, zip, makeZip, run, text, untouched, stillOld, write, outcome, log: () => fs.readFile(join(work, 'aggiornamento.log'), 'utf8') };
+	return { app, work, source, zip, makeZip, run, launch, text, untouched, stillOld, write, outcome, log: () => fs.readFile(join(work, 'aggiornamento.log'), 'utf8') };
 }
 
 test('script: sostituisce i file dell\'app, conserva quelli di prima e non tocca data e ia-locali', { skip: !windows }, async t => {
@@ -243,6 +250,23 @@ test('script: sostituisce i file dell\'app, conserva quelli di prima e non tocca
 	assert.equal(await exists(join(p.work, 'nuova')), false);
 	assert.match(await p.log(), /inizio: 1\.0\.0-20261205-153000 -> 1\.0\.1 \(Vox-portable-win32-x64-1\.0\.1\.zip\)[\s\S]*sposto i file di prima in[\s\S]*fatto: versione 1\.0\.1 al suo posto \(3 elementi\)/);
 	assert.deepEqual(await p.outcome(), { ok: true, version: '1.0.1', message: '' });
+});
+
+test('script: avviato come fa Vox (-Avvia) finisce subito e il lavoro lo fa un processo a parte', { skip: !windows }, async t => {
+	const p = await portable(t);
+	const started = Date.now();
+	const result = p.launch(await p.makeZip());
+	assert.equal(result.status, 0);
+	// chi avvia non aspetta lo scambio: l'esito arriva dopo, scritto dalla copia che lavora
+	let outcome = null;
+	for (let i = 0; i < 120 && !outcome; i++) { await new Promise(resolve => setTimeout(resolve, 500)); outcome = await p.outcome().catch(() => null) }
+	assert.deepEqual(outcome, { ok: true, version: '1.0.1', message: '' }, 'dopo ' + (Date.now() - started) + ' ms: ' + await p.log().catch(() => 'nessun registro'));
+	assert.equal(await p.text('Vox.exe'), 'nuovo');
+	assert.equal(await p.text('versioni-precedenti/1.0.0-20261205-153000/Vox.exe'), 'vecchio');
+	await p.untouched();
+	// un valore che non può stare in una riga di comando ferma l'avvio con un errore, senza far partire niente
+	const bad = spawnSync(powershell, ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', join(p.work, 'aggiorna.ps1'), '-App', p.app, '-Zip', p.zip, '-Work', p.work, '-Old', 'x y', '-Version', '1.0.1', '-Sha256', 'a'.repeat(64), '-Avvia'], { encoding: 'utf8' });
+	assert.notEqual(bad.status, 0);
 });
 
 test('script: zip con un\'impronta diversa, senza Vox.exe o con una cartella dell\'utente → niente cambia', { skip: !windows }, async t => {

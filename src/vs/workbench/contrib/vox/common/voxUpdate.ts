@@ -144,7 +144,7 @@ export function voxUpdateScriptArgs(scriptPath: string, p: VoxUpdateScriptParams
 	if (typeof p.sha256 !== 'string' || !/^[0-9a-f]{64}$/.test(p.sha256)) throw new Error('impronta non valida')
 	if (!Number.isInteger(p.pid) || p.pid <= 0) throw new Error('processo non valido')
 	return ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', scriptPath,
-		'-App', p.appDir, '-Zip', p.zipPath, '-Work', p.workDir, '-Old', p.backupName, '-Version', p.newVersion, '-Sha256', p.sha256, '-ProcessId', String(p.pid)]
+		'-App', p.appDir, '-Zip', p.zipPath, '-Work', p.workDir, '-Old', p.backupName, '-Version', p.newVersion, '-Sha256', p.sha256, '-ProcessId', String(p.pid), '-Avvia']
 }
 
 export type VoxUpdateOutcome = { ok: boolean, version: string, message: string }
@@ -182,7 +182,8 @@ param(
 	[Parameter(Mandatory = $true)][string]$Sha256,
 	[int]$ProcessId = 0,
 	[int]$Attesa = 60,
-	[switch]$NoRestart
+	[switch]$NoRestart,
+	[switch]$Avvia
 )
 $ErrorActionPreference = 'Stop'
 $keep = @(KEEP_LIST)
@@ -214,6 +215,18 @@ function Aperti {
 		if ($mine) { $found += $p.Id }
 	}
 	return $found
+}
+if ($Avvia) {
+	# Vox avvia questo script con -Avvia e aspetta che finisca prima di chiudersi: questa copia fa solo partire quella
+	# che lavora, in un processo suo. Un figlio diretto di Vox verrebbe chiuso insieme a Vox, e PowerShell avviato da
+	# Vox come processo staccato (senza console) non esegue lo script. I valori sono già controllati da Vox: percorsi
+	# senza virgolette né barra finale, gli altri solo cifre, lettere, punti e trattini.
+	$list = '-NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File "' + $PSCommandPath + '" -App "' + $App + '" -Zip "' + $Zip + '" -Work "' + $Work + '" -Old ' + $Old + ' -Version ' + $Version + ' -Sha256 ' + $Sha256 + ' -ProcessId ' + $ProcessId + ' -Attesa ' + $Attesa
+	if ($NoRestart) { $list += ' -NoRestart' }
+	foreach ($value in $PSCommandPath, $App, $Zip, $Work) { if ($value.Contains('"') -or $value.EndsWith('\')) { throw "percorso non valido: $value" } }
+	foreach ($value in $Old, $Version, $Sha256) { if ($value -notmatch '^[0-9A-Za-z.-]+$') { throw "valore non valido: $value" } }
+	Start-Process -FilePath (Join-Path $PSHOME 'powershell.exe') -ArgumentList $list -WorkingDirectory $Work -WindowStyle Hidden
+	exit 0
 }
 $moved = @(); $placed = @(); $left = @(); $ok = $false; $stillOpen = $false; $problem = ''
 try {

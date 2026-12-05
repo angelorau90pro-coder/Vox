@@ -22,6 +22,8 @@ import { checkVoxUpdate, downloadVoxUpdate } from './voxUpdateDownload.js';
 // Durante lo scambio stanno insieme sul disco lo zip, i file estratti (circa il triplo dello zip) e i file di prima,
 // che vengono solo spostati: serve posto per zip ed estrazione, con un po' di margine.
 const FREE_SPACE_FACTOR = 4
+// quanto si aspetta, in chiusura, che PowerShell abbia fatto partire lo script
+const LAUNCH_TIMEOUT = 20_000
 
 export class VoxUpdateMainService implements IVoxUpdateService {
 	readonly _serviceBrand: undefined;
@@ -117,15 +119,30 @@ export class VoxUpdateMainService implements IVoxUpdateService {
 			const args = voxUpdateScriptArgs(scriptPath, { appDir, zipPath, workDir, backupName: voxUpdateBackupName(current, new Date()), newVersion: update.version, sha256, pid: process.pid })
 
 			// Lo script parte solo quando la chiusura è certa: se l'utente la annulla (un file non salvato) non succede niente.
-			listener = Event.once(this.lifecycleMainService.onWillShutdown)(() => {
-				try {
-					const child = spawn(powershell, args, { cwd: workDir, detached: true, stdio: 'ignore', windowsHide: true })
-					child.on('error', error => this.logService.error('[vox update] lo script non è partito', error))
-					child.unref()
-				} catch (error) {
-					this.logService.error('[vox update] lo script non è partito', error)
+			// Vox aspetta (`join`) che questo PowerShell abbia fatto partire, in un processo suo, la copia dello script
+			// che lavora: un figlio diretto di Vox verrebbe chiuso insieme a Vox, e PowerShell avviato come processo
+			// staccato, senza console, non esegue lo script. Se non parte, lo si scrive nell'esito: al prossimo avvio
+			// Vox lo dice, invece di chiudersi e basta.
+			listener = Event.once(this.lifecycleMainService.onWillShutdown)(e => e.join('vox-update', new Promise<void>(resolve => {
+				let settled = false
+				const finish = (problem?: string) => {
+					if (settled) return
+					settled = true
+					clearTimeout(timer)
+					if (problem === undefined) return resolve()
+					this.logService.error('[vox update] lo script non è partito: ' + problem)
+					writeFile(join(workDir, VOX_UPDATE_OUTCOME_NAME), JSON.stringify({ ok: false, versione: update.version, messaggio: t('The update script could not be started ({0})', problem) }), 'utf8').then(resolve, () => resolve())
 				}
-			})
+				// se non risponde non si tiene ferma la chiusura; può essere partito lo stesso, quindi niente esito
+				const timer = setTimeout(() => finish(), LAUNCH_TIMEOUT)
+				try {
+					const child = spawn(powershell, args, { cwd: workDir, stdio: 'ignore', windowsHide: true })
+					child.once('error', error => finish(error.message))
+					child.once('exit', code => finish(code === 0 ? undefined : t('error {0}', String(code))))
+				} catch (error) {
+					finish(error instanceof Error ? error.message : String(error))
+				}
+			})))
 			this.logService.info(`[vox update] ${current} -> ${update.version}: zip verificato, chiudo Vox`)
 			const veto = await this.lifecycleMainService.quit()
 			if (veto) {
