@@ -184,6 +184,24 @@ test('finestra: l\'aggiornamento parte solo dal pulsante e l\'avviso all\'avvio 
 	assert.match(src, /if \(startup\.outcome\) \{ showOutcome\(startup\.outcome, s\); update\.outcomeShown\(\)/); // all'avvio errori e «nessuna novità» restano in silenzio
 });
 
+test('impostazioni: il pulsante «Cerca aggiornamenti» lancia lo stesso comando della barra di stato', async () => {
+	const settings = await read('../browser/react/src/vox-settings-tsx/Settings.tsx');
+	const contrib = await read('../browser/voxUpdateContrib.ts');
+	const i18n = await read('./voxI18n.ts');
+	// l'interfaccia React non importa il modulo del comando: l'identificativo scritto lì deve restare quello registrato
+	const id = contrib.match(/export const VOX_CHECK_UPDATE_ACTION_ID = '([^']+)'/)[1];
+	const button = settings.match(/<VoxButtonBgDarken[^>]*onClick=\{\(\) => \{ commandService\.executeCommand\('([^']+)'\) \}\}>\s*\{t\("Check for Updates"\)\}<\/VoxButtonBgDarken>/);
+	assert.ok(button, 'pulsante assente');
+	assert.equal(button[1], id);
+	// sta nella scheda «Generali», con il suo titolo e la spiegazione di che cosa fa
+	const general = settings.slice(settings.indexOf('{/* General section */}'), settings.indexOf('{/* MCP section */}'));
+	assert.ok(general.includes(button[0]) && general.includes('{t("Updates")}'));
+	for (const text of ['Updates', 'Check for Updates', 'The portable version of Vox updates itself from the releases published on GitHub. Your settings, chats and local AI stay where they are.']) {
+		assert.ok(settings.includes(`t(${JSON.stringify(text)})`), text);
+		assert.match(i18n, new RegExp(`\\n\\t${JSON.stringify(text).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}: "[^"\\n]+",`), text);
+	}
+});
+
 // ---- lo script vero, su una portatile finta ----
 const windows = process.platform === 'win32';
 const powershell = join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');

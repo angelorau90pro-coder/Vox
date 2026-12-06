@@ -404,6 +404,38 @@ test('proposte per un file trovato dalla ricerca: nome valido e non usato, conte
 	assert.equal(suggestLocalModelUse('bartowski/Qwen2.5-Coder-7B-Instruct-GGUF', 'x.gguf'), 'chat');
 });
 
+test('l\'uso proposto non scambia un modello da chat per uno di embedding', () => {
+	// «fable5-» contiene «e5-»: il modello finiva fra gli embedding e spariva dall'elenco dei modelli da chat
+	assert.equal(suggestLocalModelUse('yuxinlu1/gemma-4-12B-coder-fable5-composer2.5-v1-GGUF', 'gemma4-coding-Q6_K.gguf'), 'chat');
+	for (const [repo, file] of [
+		['someone/Forge5-Coder-GGUF', 'forge5-coder.Q4_K_M.gguf'],
+		['someone/Bridge-7B-GGUF', 'bridge-7b.Q4_K_M.gguf'],
+		['someone/Sabge-Chat-GGUF', 'sabge-chat.gguf'],
+		['someone/Magte-8B-GGUF', 'magte-8b.gguf'],
+		// il nome dell'autore non conta
+		['e5_labs/Qwen2.5-Coder-7B-Instruct-GGUF', 'Qwen2.5-Coder-7B-Instruct.Q4_K_M.gguf'],
+		['bge-team/Qwen2.5-Coder-7B-Instruct-GGUF', 'Qwen2.5-Coder-7B-Instruct.Q4_K_M.gguf'],
+		['EmbeddedLLM/Mistral-7B-Merge-14-v0.3-gguf', 'Mistral-7B-Merge-14-v0.3.Q4_K_M.gguf'],
+		// «embed» dentro un'altra parola
+		['someone/Unembedded-Chat-7B-GGUF', 'unembedded-chat-7b.Q4_K_M.gguf'],
+	]) assert.equal(suggestLocalModelUse(repo, file), 'chat', `${repo}/${file}`);
+	// le famiglie di embedding restano riconosciute quando la sigla è una parola a sé
+	for (const [repo, file] of [
+		['intfloat/multilingual-e5-large-instruct', 'multilingual-e5-large-instruct-q8_0.gguf'],
+		['second-state/E5-Mistral-7B-Instruct-GGUF', 'model.Q4_K_M.gguf'],
+		['CompendiumLabs/bge-m3-gguf', 'bge-m3-Q8_0.gguf'],
+		['someone/GTE_Qwen2-1.5B-GGUF', 'model.gguf'],
+		['someone/models', 'gte-large.Q8_0.gguf'],
+		['ggml-org/embeddinggemma-300M-GGUF', 'embeddinggemma-300M-Q8_0.gguf'],
+		['Qwen/Qwen3-Embedding-0.6B-GGUF', 'Qwen3-Embedding-0.6B-Q8_0.gguf'],
+		// sigla in fondo al nome del repository o del file
+		['someone/multilingual-e5', 'model.Q8_0.gguf'],
+		['someone/models', 'e5.gguf'],
+		['smarttasks/all-MiniLM-L6-v2-GGUF', 'all-MiniLM-L6-v2-Q4_K_M.gguf'],
+		['nomic-ai/nomic-embed-text-v1.5-GGUF', 'nomic-embed-text-v1.5.Q8_0.gguf'],
+	]) assert.equal(suggestLocalModelUse(repo, file), 'embedding', `${repo}/${file}`);
+});
+
 test('numeri in forma breve e forma del nome di un repository', () => {
 	assert.equal(formatCount(950), '950');
 	assert.equal(formatCount(1234), '1.2K');

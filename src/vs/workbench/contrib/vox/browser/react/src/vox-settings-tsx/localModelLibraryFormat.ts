@@ -262,8 +262,13 @@ export function suggestContext(contestoMassimo: number | null): number {
 }
 
 // Uso proposto dal nome: i modelli di embedding lo dicono nel nome; gli altri si propongono per la chat.
+// Le sigle delle famiglie (bge, e5, gte) valgono solo come parola a sé, non dentro un'altra: «fable5-» conteneva
+// «e5-» e un modello da chat veniva proposto, e poi registrato, come embedding (porta 8194, `--embedding`), così non
+// compariva più fra i modelli da chat. Per lo stesso motivo «embed» vale solo all'inizio di una parola («Embedding»,
+// non «unembedded»), e si guardano il nome del repository e quello del file, non il nome dell'autore.
 export function suggestLocalModelUse(repo: string, file: string): LocalModelUse {
-	return /embed|bge-|e5-|gte-/i.test(`${repo}/${file}`) ? 'embedding' : 'chat';
+	const names = [String(repo ?? '').split('/').pop() ?? '', String(file ?? '')];
+	return names.some(name => /(?:^|[^a-z])embed|(?:^|[^a-z0-9])(?:bge|e5|gte|minilm)(?:[-_.]|$)/i.test(name)) ? 'embedding' : 'chat';
 }
 
 // Numero in forma breve per scaricamenti e preferenze: 950, 1.2K, 3.4M.

@@ -1417,6 +1417,18 @@ export const Settings = () => {
 
 							{/* General section */}
 							<div className={`${shouldShowTab('general') ? `` : 'hidden'} flex flex-col gap-12`}>
+								{/* Aggiornamenti: lo stesso comando della voce «Vox <versione>» nella barra di stato (`vox.update.check`) */}
+								<div>
+									<h2 className='text-[18px] font-semibold tracking-tight text-vox-fg-1 mb-1'>{t("Updates")}</h2>
+									<h4 className='text-[13px] text-vox-fg-3 mb-4'>{t("The portable version of Vox updates itself from the releases published on GitHub. Your settings, chats and local AI stay where they are.")}</h4>
+									<ErrorBoundary>
+										<div className='@@vox-card p-3 flex flex-col gap-2 justify-center w-full max-w-56'>
+											<VoxButtonBgDarken className='px-4 py-1' onClick={() => { commandService.executeCommand('vox.update.check') }}>
+												{t("Check for Updates")}</VoxButtonBgDarken>
+										</div>
+									</ErrorBoundary>
+								</div>
+
 								{/* Import/Export section */}
 								<div>
 									<h2 className='text-[18px] font-semibold tracking-tight text-vox-fg-1 mb-1'>{t("Import/Export")}</h2>
