@@ -4,7 +4,7 @@ Vox è un ambiente di sviluppo con l'intelligenza artificiale integrata, basato 
 
 L'IA di Vox gira sul PC, con modelli locali. Vox non ha fornitori in cloud da configurare con una chiave API e non passa da altri programmi di IA.
 
-**Versione attuale: 1.1.1** (vedi [CHANGELOG.md](CHANGELOG.md)).
+**Versione attuale: 1.1.2** (vedi [CHANGELOG.md](CHANGELOG.md)).
 
 ## Cosa fa
 

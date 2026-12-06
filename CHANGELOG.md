@@ -4,6 +4,16 @@ Tutte le modifiche importanti di Vox sono annotate qui. Il formato segue [Keep a
 
 ## [Non rilasciato]
 
+## [1.1.2] - 2026-12-06
+
+### Aggiunto
+
+- Nelle Impostazioni di Vox, scheda «Generali», la sezione «Aggiornamenti» ha il pulsante «Cerca aggiornamenti»: fa lo stesso controllo della voce «Vox <versione>» nella barra di stato.
+
+### Corretto
+
+- Un modello da chat scelto dalla ricerca su Hugging Face poteva essere proposto, e poi registrato, come modello di embedding, e non compariva più nell'elenco dei modelli da chat: bastava che il nome del repository contenesse «e5-» dentro un'altra parola (per esempio «fable5-»). Ora le sigle delle famiglie di embedding valgono solo come parola a sé e il nome dell'autore non conta. Una voce già registrata con l'uso sbagliato si corregge in `modelli.json`: `"uso": "chat"`, `"porta": 8192` e `"opzioni"` senza `--embedding`.
+
 ## [1.1.1] - 2026-12-05
 
 ### Corretto
